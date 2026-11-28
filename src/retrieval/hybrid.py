@@ -17,6 +17,10 @@ async def hybrid_search(
     top_k: int = 10,
     doc_types: Optional[list[str]] = None,
     date_range: Optional[DateRangeFilter] = None,
+    *,
+    include_global: bool = True,
+    global_document_ids: Optional[list[str]] = None,
+    jurisdictions: Optional[list[str]] = None,
 ) -> tuple[list[RetrievedChunk], float]:
     """Perform full hybrid retrieval: vector + fulltext + graph expansion.
 
@@ -44,6 +48,9 @@ async def hybrid_search(
         doc_types=doc_types,
         date_start=date_range.start if date_range else None,
         date_end=date_range.end if date_range else None,
+        include_global=include_global,
+        global_document_ids=global_document_ids,
+        jurisdictions=jurisdictions,
     )
 
     chunks = _parse_hybrid_records(records)
@@ -88,6 +95,7 @@ def _parse_hybrid_records(records: list[dict]) -> list[RetrievedChunk]:
             chunk_id=chunk_node.get("id", ""),
             content=chunk_node.get("content", ""),
             score=score,
+            engagement_id=chunk_node.get("engagement_id", "") or "",
             document_id=chunk_node.get("document_id", ""),
             document_name=doc_node.get("filename", "") if doc_node else "",
             page_number=chunk_node.get("page_number"),

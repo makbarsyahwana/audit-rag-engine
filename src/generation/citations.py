@@ -44,6 +44,7 @@ def extract_citations(
         if chunk:
             citations.append(Citation(
                 chunk_id=chunk_id,
+                engagement_id=chunk.engagement_id,
                 document_id=chunk.document_id,
                 document_name=chunk.document_name,
                 excerpt=chunk.content[:300],

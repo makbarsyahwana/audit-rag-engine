@@ -61,6 +61,7 @@ async def _enqueue_document(
     clause_id: Optional[str] = None,
     control_id: Optional[str] = None,
     content_type: str = "application/octet-stream",
+    jurisdiction: Optional[str] = None,
 ) -> dict:
     """Upload file to S3 and publish ingestion job to RabbitMQ.
 
@@ -102,6 +103,7 @@ async def _enqueue_document(
         "clause_id": clause_id,
         "control_id": control_id,
         "content_type": content_type,
+        "jurisdiction": jurisdiction,
     })
 
     logger.info("Enqueued ingestion: job=%s, file=%s", job_id, filename)
@@ -127,6 +129,7 @@ async def ingest_document(
     framework: Optional[str] = Form(None),
     clause_id: Optional[str] = Form(None),
     control_id: Optional[str] = Form(None),
+    jurisdiction: Optional[str] = Form(None),
     sync: bool = Form(False),
 ):
     """Ingest a single document.
@@ -172,6 +175,7 @@ async def ingest_document(
             clause_id=clause_id,
             control_id=control_id,
             content_type=file.content_type or "application/octet-stream",
+            jurisdiction=jurisdiction,
         )
         status = ProcessingStatus.COMPLETED
         if result.get("status") == "failed":
@@ -201,6 +205,7 @@ async def ingest_document(
         clause_id=clause_id,
         control_id=control_id,
         content_type=file.content_type or "application/octet-stream",
+        jurisdiction=jurisdiction,
     )
 
     return IngestResponse(

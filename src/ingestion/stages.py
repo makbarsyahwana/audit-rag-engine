@@ -65,6 +65,7 @@ async def run_ingestion_pipeline(
     clause_id: Optional[str] = None,
     control_id: Optional[str] = None,
     content_type: str = "application/octet-stream",
+    jurisdiction: Optional[str] = None,
 ) -> dict:
     """Run the full ingestion pipeline for a single document (synchronous).
 
@@ -225,6 +226,7 @@ async def run_ingestion_pipeline(
             engagement_id=engagement_id,
             filename=filename,
             doc_type=doc_type,
+            jurisdiction=(jurisdiction or "").strip().upper() or None,
         )
 
         await document_store.update_document_status(document_id, ProcessingStatus.COMPLETED)
@@ -290,6 +292,7 @@ async def process_handler(payload: dict[str, Any]) -> None:
     clause_id = payload.get("clause_id")
     control_id = payload.get("control_id")
     source_system = payload.get("source_system", "upload")
+    jurisdiction = (payload.get("jurisdiction") or "").strip().upper() or None
 
     logger.info("Stage 1 (process): job=%s, doc=%s, file=%s", job_id, document_id, filename)
 
@@ -419,6 +422,7 @@ async def process_handler(payload: dict[str, Any]) -> None:
         engagement_id=engagement_id,
         filename=filename,
         doc_type=doc_type,
+        jurisdiction=(jurisdiction or "").strip().upper() or None,
     )
 
     await document_store.update_job(

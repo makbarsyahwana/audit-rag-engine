@@ -5,20 +5,9 @@ Run with: pytest tests/integration/ -v
 """
 
 import pytest
-from httpx import ASGITransport, AsyncClient
-
-from src.main import app
 
 
-@pytest.fixture
-async def client():
-    """Create an async test client."""
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        yield ac
-
-
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_health_check(client):
     """Health endpoint should return ok."""
     response = await client.get("/health")
@@ -28,7 +17,7 @@ async def test_health_check(client):
     assert data["service"] == "audit-rag-engine"
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_ingest_no_file(client):
     """Ingest without file should return 422."""
     response = await client.post(
@@ -38,7 +27,7 @@ async def test_ingest_no_file(client):
     assert response.status_code == 422
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_ingest_status_not_found(client):
     """Non-existent job ID should return 404."""
     response = await client.get("/ingest/status/non-existent-job-id")

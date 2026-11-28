@@ -55,9 +55,16 @@ class Neo4jStore:
         await writes.upsert_chunks_batch(self.driver, chunks)
 
     async def upsert_document_node(
-        self, document_id: str, engagement_id: str, filename: str, doc_type: str
+        self,
+        document_id: str,
+        engagement_id: str,
+        filename: str,
+        doc_type: str,
+        jurisdiction: str | None = None,
     ) -> None:
-        await writes.upsert_document_node(self.driver, document_id, engagement_id, filename, doc_type)
+        await writes.upsert_document_node(
+            self.driver, document_id, engagement_id, filename, doc_type, jurisdiction
+        )
 
     async def upsert_entity(self, entity: dict[str, Any]) -> None:
         await writes.upsert_entity(self.driver, entity)
@@ -89,9 +96,22 @@ class Neo4jStore:
         doc_types: Optional[list[str]] = None,
         date_start: Optional[datetime] = None,
         date_end: Optional[datetime] = None,
+        *,
+        include_global: bool = True,
+        global_document_ids: Optional[list[str]] = None,
+        jurisdictions: Optional[list[str]] = None,
     ) -> list[dict[str, Any]]:
         return await queries.vector_search(
-            self.driver, query_embedding, engagement_id, top_k, doc_types, date_start, date_end
+            self.driver,
+            query_embedding,
+            engagement_id,
+            top_k,
+            doc_types,
+            date_start,
+            date_end,
+            include_global=include_global,
+            global_document_ids=global_document_ids,
+            jurisdictions=jurisdictions,
         )
 
     async def fulltext_search(
@@ -102,9 +122,22 @@ class Neo4jStore:
         doc_types: Optional[list[str]] = None,
         date_start: Optional[datetime] = None,
         date_end: Optional[datetime] = None,
+        *,
+        include_global: bool = True,
+        global_document_ids: Optional[list[str]] = None,
+        jurisdictions: Optional[list[str]] = None,
     ) -> list[dict[str, Any]]:
         return await queries.fulltext_search(
-            self.driver, query_text, engagement_id, top_k, doc_types, date_start, date_end
+            self.driver,
+            query_text,
+            engagement_id,
+            top_k,
+            doc_types,
+            date_start,
+            date_end,
+            include_global=include_global,
+            global_document_ids=global_document_ids,
+            jurisdictions=jurisdictions,
         )
 
     async def graph_search(
@@ -115,9 +148,22 @@ class Neo4jStore:
         top_k: int = 10,
         date_start: Optional[datetime] = None,
         date_end: Optional[datetime] = None,
+        *,
+        include_global: bool = True,
+        global_document_ids: Optional[list[str]] = None,
+        jurisdictions: Optional[list[str]] = None,
     ) -> list[dict[str, Any]]:
         return await queries.graph_search(
-            self.driver, search_term, engagement_id, depth, top_k, date_start, date_end
+            self.driver,
+            search_term,
+            engagement_id,
+            depth,
+            top_k,
+            date_start,
+            date_end,
+            include_global=include_global,
+            global_document_ids=global_document_ids,
+            jurisdictions=jurisdictions,
         )
 
     async def entity_vector_search(
@@ -128,9 +174,22 @@ class Neo4jStore:
         entity_types: Optional[list[str]] = None,
         date_start: Optional[datetime] = None,
         date_end: Optional[datetime] = None,
+        *,
+        include_global: bool = True,
+        global_document_ids: Optional[list[str]] = None,
+        jurisdictions: Optional[list[str]] = None,
     ) -> list[dict[str, Any]]:
         return await queries.entity_vector_search(
-            self.driver, query_embedding, engagement_id, top_k, entity_types, date_start, date_end
+            self.driver,
+            query_embedding,
+            engagement_id,
+            top_k,
+            entity_types,
+            date_start,
+            date_end,
+            include_global=include_global,
+            global_document_ids=global_document_ids,
+            jurisdictions=jurisdictions,
         )
 
     async def hybrid_search(
@@ -142,9 +201,23 @@ class Neo4jStore:
         doc_types: Optional[list[str]] = None,
         date_start: Optional[datetime] = None,
         date_end: Optional[datetime] = None,
+        *,
+        include_global: bool = True,
+        global_document_ids: Optional[list[str]] = None,
+        jurisdictions: Optional[list[str]] = None,
     ) -> list[dict[str, Any]]:
         return await queries.hybrid_search(
-            self.driver, query_embedding, query_text, engagement_id, top_k, doc_types, date_start, date_end
+            self.driver,
+            query_embedding,
+            query_text,
+            engagement_id,
+            top_k,
+            doc_types,
+            date_start,
+            date_end,
+            include_global=include_global,
+            global_document_ids=global_document_ids,
+            jurisdictions=jurisdictions,
         )
 
     async def graph_vector_fulltext_search(
@@ -156,9 +229,23 @@ class Neo4jStore:
         doc_types: Optional[list[str]] = None,
         date_start: Optional[datetime] = None,
         date_end: Optional[datetime] = None,
+        *,
+        include_global: bool = True,
+        global_document_ids: Optional[list[str]] = None,
+        jurisdictions: Optional[list[str]] = None,
     ) -> list[dict[str, Any]]:
         return await queries.graph_vector_fulltext_search(
-            self.driver, query_embedding, query_text, engagement_id, top_k, doc_types, date_start, date_end
+            self.driver,
+            query_embedding,
+            query_text,
+            engagement_id,
+            top_k,
+            doc_types,
+            date_start,
+            date_end,
+            include_global=include_global,
+            global_document_ids=global_document_ids,
+            jurisdictions=jurisdictions,
         )
 
 

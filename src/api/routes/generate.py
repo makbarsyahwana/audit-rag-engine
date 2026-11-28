@@ -19,6 +19,7 @@ from src.retrieval.graph_vector_fulltext import graph_vector_fulltext_search
 from src.retrieval.hybrid import hybrid_search
 from src.retrieval.reranker import rerank
 from src.retrieval.router import classify_query
+from src.retrieval.scope import retrieval_scope_kwargs
 from src.retrieval.vector import vector_search
 from src.security.behavioral_monitor import behavioral_monitor
 from src.security.circuit_breaker import llm_circuit_breaker
@@ -95,6 +96,7 @@ async def generate_answer(request: GenerateRequest, req: Request):
 
     # 2. Retrieve
     doc_types = request.filters.doc_types or None
+    scope = retrieval_scope_kwargs(request.filters, include_global=request.include_global)
 
     if mode == RetrievalMode.VECTOR:
         chunks, _ = await vector_search(
@@ -102,6 +104,7 @@ async def generate_answer(request: GenerateRequest, req: Request):
             engagement_id=request.engagement_id,
             top_k=request.top_k,
             doc_types=doc_types,
+            **scope,
         )
     elif mode == RetrievalMode.FULLTEXT:
         chunks, _ = await fulltext_search(
@@ -109,6 +112,7 @@ async def generate_answer(request: GenerateRequest, req: Request):
             engagement_id=request.engagement_id,
             top_k=request.top_k,
             doc_types=doc_types,
+            **scope,
         )
     elif mode == RetrievalMode.GRAPH:
         chunks, _ = await graph_search(
@@ -116,6 +120,7 @@ async def generate_answer(request: GenerateRequest, req: Request):
             engagement_id=request.engagement_id,
             top_k=request.top_k,
             depth=request.graph_expansion.depth,
+            **scope,
         )
     elif mode == RetrievalMode.ENTITY_VECTOR:
         chunks, _ = await entity_vector_search(
@@ -123,6 +128,7 @@ async def generate_answer(request: GenerateRequest, req: Request):
             engagement_id=request.engagement_id,
             top_k=request.top_k,
             entity_types=request.filters.entity_types or None,
+            **scope,
         )
     elif mode == RetrievalMode.GRAPH_VECTOR_FULLTEXT:
         chunks, _ = await graph_vector_fulltext_search(
@@ -130,6 +136,7 @@ async def generate_answer(request: GenerateRequest, req: Request):
             engagement_id=request.engagement_id,
             top_k=request.top_k,
             doc_types=doc_types,
+            **scope,
         )
     else:
         chunks, _ = await hybrid_search(
@@ -137,6 +144,7 @@ async def generate_answer(request: GenerateRequest, req: Request):
             engagement_id=request.engagement_id,
             top_k=request.top_k,
             doc_types=doc_types,
+            **scope,
         )
 
     # Optional reranking

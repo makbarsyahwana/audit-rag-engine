@@ -67,6 +67,10 @@ class RetrievalFilters(BaseModel):
     confidentiality_levels: list[str] = Field(default_factory=list)
     entity_types: list[str] = Field(default_factory=list)
     date_range: Optional[DateRangeFilter] = None
+    # When set, only these document_ids from the global corpus are searched (replaces full global).
+    global_document_ids: list[str] = Field(default_factory=list)
+    # When set, global corpus chunks are limited to documents with matching jurisdiction metadata.
+    jurisdictions: list[str] = Field(default_factory=list)
 
 
 class GraphExpansion(BaseModel):
@@ -86,6 +90,8 @@ class RetrieveRequest(BaseModel):
     filters: RetrievalFilters = Field(default_factory=RetrievalFilters)
     graph_expansion: GraphExpansion = Field(default_factory=GraphExpansion)
     app_mode: Literal["audit", "legal", "compliance"] = "audit"
+    # When True (default), retrieval includes the reserved global engagement corpus.
+    include_global: bool = True
 
 
 class RelatedEntity(CamelCaseModel):
@@ -102,6 +108,7 @@ class RetrievedChunk(CamelCaseModel):
     chunk_id: str
     content: str
     score: float = 0.0
+    engagement_id: str = ""
     document_id: str = ""
     document_name: str = ""
     page_number: Optional[int] = None
@@ -131,12 +138,14 @@ class GenerateRequest(BaseModel):
     filters: RetrievalFilters = Field(default_factory=RetrievalFilters)
     graph_expansion: GraphExpansion = Field(default_factory=GraphExpansion)
     app_mode: Literal["audit", "legal", "compliance"] = "audit"
+    include_global: bool = True
 
 
 class Citation(CamelCaseModel):
     """A citation extracted from the LLM response."""
 
     chunk_id: str
+    engagement_id: str = ""
     document_id: str = ""
     document_name: str = ""
     excerpt: str = ""

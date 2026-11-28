@@ -14,17 +14,102 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def _engagement_scope(engagement_id: str) -> list[str]:
+def _engagement_scope(engagement_id: str, *, include_global: bool = True) -> list[str]:
     """Build the engagement scope list for retrieval queries.
 
-    Always includes both the client's engagement_id and the global
-    engagement_id so that external/public documents are searched
-    alongside client-specific documents.
+    When *include_global* is True (default), the reserved global engagement id
+    is appended so shared/public corpus chunks are searched alongside the
+    client's engagement. Set *include_global* to False to restrict hits to the
+    requested engagement only (still returns ``[global]`` unchanged when the
+    client scope is already the global engagement).
     """
+    if engagement_id == settings.global_engagement_id:
+        return [engagement_id]
     scope = [engagement_id]
-    if engagement_id != settings.global_engagement_id:
+    if include_global:
         scope.append(settings.global_engagement_id)
     return scope
+
+
+def _chunk_scope_where(
+    engagement_id: str,
+    *,
+    include_global: bool = True,
+    global_document_ids: Optional[list[str]] = None,
+    jurisdictions: Optional[list[str]] = None,
+    chunk_alias: str = "chunk",
+    doc_alias: str = "doc",
+) -> tuple[str, dict[str, Any], bool]:
+    """Build chunk scope WHERE clause and params.
+
+    Returns (where_clause, params, needs_document_match).
+    *needs_document_match* is True when the caller must OPTIONAL/MATCH Document before WHERE.
+    """
+    params: dict[str, Any] = {}
+    gid = settings.global_engagement_id
+    doc_ids = [d for d in (global_document_ids or []) if d]
+    juris = [j for j in (jurisdictions or []) if j]
+
+    if engagement_id == gid:
+        params["scope_eid"] = gid
+        parts = [f"{chunk_alias}.engagement_id = $scope_eid"]
+        if doc_ids:
+            parts.append(f"{chunk_alias}.document_id IN $global_document_ids")
+            params["global_document_ids"] = doc_ids
+        if juris:
+            parts.append(f"{doc_alias}.jurisdiction IN $jurisdictions")
+            params["jurisdictions"] = juris
+        return "WHERE " + " AND ".join(parts), params, bool(juris)
+
+    params["scope_eid"] = engagement_id
+    engagement_only = f"{chunk_alias}.engagement_id = $scope_eid"
+
+    if not include_global:
+        return f"WHERE {engagement_only}", params, False
+
+    if doc_ids:
+        params["scope_gid"] = gid
+        params["global_document_ids"] = doc_ids
+        clause = (
+            f"WHERE ({engagement_only} OR "
+            f"({chunk_alias}.engagement_id = $scope_gid AND "
+            f"{chunk_alias}.document_id IN $global_document_ids))"
+        )
+        return clause, params, False
+
+    if juris:
+        params["scope_gid"] = gid
+        params["jurisdictions"] = juris
+        clause = (
+            f"WHERE ({engagement_only} OR "
+            f"({chunk_alias}.engagement_id = $scope_gid AND "
+            f"{doc_alias}.jurisdiction IN $jurisdictions))"
+        )
+        return clause, params, True
+
+    params["engagement_ids"] = _engagement_scope(engagement_id, include_global=True)
+    return f"WHERE {chunk_alias}.engagement_id IN $engagement_ids", params, False
+
+
+def _chunk_scope_predicate(
+    engagement_id: str,
+    *,
+    include_global: bool = True,
+    global_document_ids: Optional[list[str]] = None,
+    jurisdictions: Optional[list[str]] = None,
+    chunk_alias: str = "chunk",
+    doc_alias: str = "doc",
+) -> tuple[str, dict[str, Any], bool]:
+    """Return scope as a bare predicate (no leading WHERE) for embedding in larger queries."""
+    where, params, needs_doc = _chunk_scope_where(
+        engagement_id,
+        include_global=include_global,
+        global_document_ids=global_document_ids,
+        jurisdictions=jurisdictions,
+        chunk_alias=chunk_alias,
+        doc_alias=doc_alias,
+    )
+    return where.removeprefix("WHERE "), params, needs_doc
 
 
 def _to_utc_zoned_iso(dt: datetime) -> str:
@@ -82,20 +167,41 @@ async def vector_search(
     doc_types: Optional[list[str]] = None,
     date_start: Optional[datetime] = None,
     date_end: Optional[datetime] = None,
+    *,
+    include_global: bool = True,
+    global_document_ids: Optional[list[str]] = None,
+    jurisdictions: Optional[list[str]] = None,
 ) -> list[dict[str, Any]]:
     """Vector similarity search over chunk embeddings."""
     params: dict[str, Any] = {
         "query_embedding": query_embedding,
-        "engagement_ids": _engagement_scope(engagement_id),
         "top_k": top_k,
     }
-    where_clause = "WHERE chunk.engagement_id IN $engagement_ids"
+    scope_where, scope_params, needs_doc = _chunk_scope_where(
+        engagement_id,
+        include_global=include_global,
+        global_document_ids=global_document_ids,
+        jurisdictions=jurisdictions,
+    )
+    params.update(scope_params)
+    where_clause = scope_where
     if doc_types:
         where_clause += " AND chunk.doc_type IN $doc_types"
         params["doc_types"] = doc_types
     where_clause += _date_range_clause("chunk", date_start, date_end, params)
 
-    query = f"""
+    if needs_doc:
+        query = f"""
+    CALL db.index.vector.queryNodes('chunk_embeddings', $top_k, $query_embedding)
+    YIELD node AS chunk, score
+    OPTIONAL MATCH (chunk)-[:BELONGS_TO]->(doc:Document)
+    {where_clause}
+    RETURN chunk, score, doc
+    ORDER BY score DESC
+    LIMIT $top_k
+    """
+    else:
+        query = f"""
     CALL db.index.vector.queryNodes('chunk_embeddings', $top_k, $query_embedding)
     YIELD node AS chunk, score
     {where_clause}
@@ -123,20 +229,41 @@ async def fulltext_search(
     doc_types: Optional[list[str]] = None,
     date_start: Optional[datetime] = None,
     date_end: Optional[datetime] = None,
+    *,
+    include_global: bool = True,
+    global_document_ids: Optional[list[str]] = None,
+    jurisdictions: Optional[list[str]] = None,
 ) -> list[dict[str, Any]]:
     """Fulltext (keyword) search over chunk content."""
     params: dict[str, Any] = {
         "query_text": query_text,
-        "engagement_ids": _engagement_scope(engagement_id),
         "top_k": top_k,
     }
-    where_clause = "WHERE chunk.engagement_id IN $engagement_ids"
+    scope_where, scope_params, needs_doc = _chunk_scope_where(
+        engagement_id,
+        include_global=include_global,
+        global_document_ids=global_document_ids,
+        jurisdictions=jurisdictions,
+    )
+    params.update(scope_params)
+    where_clause = scope_where
     if doc_types:
         where_clause += " AND chunk.doc_type IN $doc_types"
         params["doc_types"] = doc_types
     where_clause += _date_range_clause("chunk", date_start, date_end, params)
 
-    query = f"""
+    if needs_doc:
+        query = f"""
+    CALL db.index.fulltext.queryNodes('chunk_fulltext', $query_text)
+    YIELD node AS chunk, score
+    OPTIONAL MATCH (chunk)-[:BELONGS_TO]->(doc:Document)
+    {where_clause}
+    RETURN chunk, score, doc
+    ORDER BY score DESC
+    LIMIT $top_k
+    """
+    else:
+        query = f"""
     CALL db.index.fulltext.queryNodes('chunk_fulltext', $query_text)
     YIELD node AS chunk, score
     {where_clause}
@@ -164,21 +291,34 @@ async def graph_search(
     top_k: int = 10,
     date_start: Optional[datetime] = None,
     date_end: Optional[datetime] = None,
+    *,
+    include_global: bool = True,
+    global_document_ids: Optional[list[str]] = None,
+    jurisdictions: Optional[list[str]] = None,
 ) -> list[dict[str, Any]]:
     """Graph traversal: find entities and related chunks."""
     params: dict[str, Any] = {
         "search_term": search_term,
-        "engagement_ids": _engagement_scope(engagement_id),
+        "engagement_ids": _engagement_scope(engagement_id, include_global=include_global),
         "top_k": top_k,
     }
     chunk_date_filter = _date_range_clause("chunk", date_start, date_end, params)
-    # Only constrain OPTIONAL MATCH when filtering by chunk index time: preserve entities
-    # with no MENTIONED_IN chunks (chunk is null). Unconditional "chunk IS NOT NULL"
-    # would drop those entities entirely.
-    if chunk_date_filter:
-        chunk_where = f"WHERE chunk IS NULL OR (chunk IS NOT NULL{chunk_date_filter})"
-    else:
-        chunk_where = ""
+
+    scope_pred, scope_params, _ = _chunk_scope_predicate(
+        engagement_id,
+        include_global=include_global,
+        global_document_ids=global_document_ids,
+        jurisdictions=jurisdictions,
+    )
+    params.update(scope_params)
+
+    # Preserve entities with no MENTIONED_IN chunks (chunk is null); when a chunk
+    # does exist, gate it on the scope predicate + optional date filter so global
+    # chunks outside the requested jurisdiction/doc-id set are dropped.
+    chunk_where = (
+        f"WHERE chunk IS NULL OR "
+        f"(chunk IS NOT NULL AND ({scope_pred}){chunk_date_filter})"
+    )
 
     query = f"""
     CALL db.index.fulltext.queryNodes('entity_fulltext', $search_term)
@@ -188,8 +328,8 @@ async def graph_search(
     ORDER BY score DESC
     LIMIT $top_k
     OPTIONAL MATCH (entity)-[:MENTIONED_IN]->(chunk:Chunk)
-    {chunk_where}
     OPTIONAL MATCH (chunk)-[:BELONGS_TO]->(doc:Document)
+    {chunk_where}
     OPTIONAL MATCH (entity)-[rel:RELATES_TO]-(related:Entity)
     RETURN entity, score,
            collect(DISTINCT {{chunk: chunk, doc: doc}}) AS chunk_docs,
@@ -213,11 +353,15 @@ async def entity_vector_search(
     entity_types: Optional[list[str]] = None,
     date_start: Optional[datetime] = None,
     date_end: Optional[datetime] = None,
+    *,
+    include_global: bool = True,
+    global_document_ids: Optional[list[str]] = None,
+    jurisdictions: Optional[list[str]] = None,
 ) -> list[dict[str, Any]]:
     """KNN search over entity embeddings, expand to linked chunks."""
     params: dict[str, Any] = {
         "query_embedding": query_embedding,
-        "engagement_ids": _engagement_scope(engagement_id),
+        "engagement_ids": _engagement_scope(engagement_id, include_global=include_global),
         "top_k": top_k,
     }
     where_clause = "WHERE entity.engagement_id IN $engagement_ids"
@@ -226,10 +370,19 @@ async def entity_vector_search(
         params["entity_types"] = entity_types
 
     chunk_date_filter = _date_range_clause("chunk", date_start, date_end, params)
-    if chunk_date_filter:
-        chunk_where = f"WHERE chunk IS NULL OR (chunk IS NOT NULL{chunk_date_filter})"
-    else:
-        chunk_where = ""
+
+    scope_pred, scope_params, _ = _chunk_scope_predicate(
+        engagement_id,
+        include_global=include_global,
+        global_document_ids=global_document_ids,
+        jurisdictions=jurisdictions,
+    )
+    params.update(scope_params)
+
+    chunk_where = (
+        f"WHERE chunk IS NULL OR "
+        f"(chunk IS NOT NULL AND ({scope_pred}){chunk_date_filter})"
+    )
 
     query = f"""
     CALL db.index.vector.queryNodes('entity_embeddings', $top_k, $query_embedding)
@@ -239,8 +392,8 @@ async def entity_vector_search(
     ORDER BY score DESC
     LIMIT $top_k
     OPTIONAL MATCH (entity)-[:MENTIONED_IN]->(chunk:Chunk)
-    {chunk_where}
     OPTIONAL MATCH (chunk)-[:BELONGS_TO]->(doc:Document)
+    {chunk_where}
     OPTIONAL MATCH (entity)-[rel:RELATES_TO]-(related:Entity)
     RETURN entity, score,
            collect(DISTINCT {{chunk: chunk, doc: doc}}) AS chunk_docs,
@@ -266,20 +419,45 @@ async def hybrid_search(
     doc_types: Optional[list[str]] = None,
     date_start: Optional[datetime] = None,
     date_end: Optional[datetime] = None,
+    *,
+    include_global: bool = True,
+    global_document_ids: Optional[list[str]] = None,
+    jurisdictions: Optional[list[str]] = None,
 ) -> list[dict[str, Any]]:
     """Full hybrid retrieval: vector + fulltext + graph expansion."""
     params: dict[str, Any] = {
         "query_embedding": query_embedding,
-        "engagement_ids": _engagement_scope(engagement_id),
         "top_k": top_k,
     }
-    where_clause = "WHERE chunk.engagement_id IN $engagement_ids"
+    scope_where, scope_params, needs_doc = _chunk_scope_where(
+        engagement_id,
+        include_global=include_global,
+        global_document_ids=global_document_ids,
+        jurisdictions=jurisdictions,
+    )
+    params.update(scope_params)
+    where_clause = scope_where
     if doc_types:
         where_clause += " AND chunk.doc_type IN $doc_types"
         params["doc_types"] = doc_types
     where_clause += _date_range_clause("chunk", date_start, date_end, params)
 
-    query = f"""
+    if needs_doc:
+        query = f"""
+    CALL db.index.vector.queryNodes('chunk_embeddings', $top_k, $query_embedding)
+    YIELD node AS chunk, score
+    OPTIONAL MATCH (chunk)-[:BELONGS_TO]->(doc:Document)
+    {where_clause}
+    OPTIONAL MATCH (entity:Entity)-[:MENTIONED_IN]->(chunk)
+    OPTIONAL MATCH (entity)-[rel:RELATES_TO]-(related:Entity)
+    RETURN chunk, score, doc,
+           collect(DISTINCT entity) AS entities,
+           collect(DISTINCT {{entity: related, relationship: type(rel)}}) AS related_entities
+    ORDER BY score DESC
+    LIMIT $top_k
+    """
+    else:
+        query = f"""
     CALL db.index.vector.queryNodes('chunk_embeddings', $top_k, $query_embedding)
     YIELD node AS chunk, score
     {where_clause}
@@ -312,6 +490,10 @@ async def graph_vector_fulltext_search(
     doc_types: Optional[list[str]] = None,
     date_start: Optional[datetime] = None,
     date_end: Optional[datetime] = None,
+    *,
+    include_global: bool = True,
+    global_document_ids: Optional[list[str]] = None,
+    jurisdictions: Optional[list[str]] = None,
 ) -> list[dict[str, Any]]:
     """Full hybrid: vector KNN + fulltext hits -> graph expansion.
 
@@ -321,9 +503,23 @@ async def graph_vector_fulltext_search(
     params: dict[str, Any] = {
         "query_embedding": query_embedding,
         "query_text": query_text,
-        "engagement_ids": _engagement_scope(engagement_id),
         "top_k": top_k,
     }
+    scope_pred, scope_params, needs_doc = _chunk_scope_predicate(
+        engagement_id,
+        include_global=include_global,
+        global_document_ids=global_document_ids,
+        jurisdictions=jurisdictions,
+    )
+    ft_scope_pred, _, _ = _chunk_scope_predicate(
+        engagement_id,
+        include_global=include_global,
+        global_document_ids=global_document_ids,
+        jurisdictions=jurisdictions,
+        chunk_alias="ft_chunk",
+        doc_alias="ft_doc",
+    )
+    params.update(scope_params)
     where_filter = ""
     if doc_types:
         where_filter += " AND chunk.doc_type IN $doc_types"
@@ -331,17 +527,28 @@ async def graph_vector_fulltext_search(
     where_filter += _date_range_clause("chunk", date_start, date_end, params)
     ft_where_filter = where_filter.replace("chunk.", "ft_chunk.")
 
+    if needs_doc:
+        vector_scope = f"""
+    OPTIONAL MATCH (chunk)-[:BELONGS_TO]->(doc:Document)
+    WHERE {scope_pred}{where_filter}"""
+        ft_scope = f"""
+    OPTIONAL MATCH (ft_chunk)-[:BELONGS_TO]->(ft_doc:Document)
+    WHERE {ft_scope_pred}{ft_where_filter}"""
+    else:
+        vector_scope = f"WHERE {scope_pred}{where_filter}"
+        ft_scope = f"WHERE {ft_scope_pred}{ft_where_filter}"
+
     query = f"""
     // Vector KNN hits
     CALL db.index.vector.queryNodes('chunk_embeddings', $top_k, $query_embedding)
     YIELD node AS chunk, score
-    WHERE chunk.engagement_id IN $engagement_ids {where_filter}
+    {vector_scope}
     WITH collect({{chunk: chunk, score: score}}) AS vector_hits
 
     // Fulltext hits
     CALL db.index.fulltext.queryNodes('chunk_fulltext', $query_text)
     YIELD node AS ft_chunk, score AS ft_score
-    WHERE ft_chunk.engagement_id IN $engagement_ids {ft_where_filter}
+    {ft_scope}
     WITH vector_hits, collect({{chunk: ft_chunk, score: ft_score * 0.8}}) AS ft_hits
 
     // Merge and deduplicate

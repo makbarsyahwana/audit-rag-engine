@@ -58,13 +58,16 @@ async def upsert_document_node(
     engagement_id: str,
     filename: str,
     doc_type: str,
+    jurisdiction: str | None = None,
 ) -> None:
     """Upsert a Document node and link chunks to it."""
+    normalized_jurisdiction = (jurisdiction or "").strip().upper() or None
     query = """
     MERGE (d:Document {id: $document_id})
     SET d.engagement_id = $engagement_id,
         d.filename = $filename,
-        d.doc_type = $doc_type
+        d.doc_type = $doc_type,
+        d.jurisdiction = $jurisdiction
     WITH d
     MATCH (c:Chunk {document_id: $document_id})
     MERGE (c)-[:BELONGS_TO]->(d)
@@ -76,6 +79,7 @@ async def upsert_document_node(
             engagement_id=engagement_id,
             filename=filename,
             doc_type=doc_type,
+            jurisdiction=normalized_jurisdiction,
         )
 
 

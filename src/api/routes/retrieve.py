@@ -15,6 +15,7 @@ from src.retrieval.graph_vector_fulltext import graph_vector_fulltext_search
 from src.retrieval.hybrid import hybrid_search
 from src.retrieval.reranker import rerank
 from src.retrieval.router import classify_query
+from src.retrieval.scope import retrieval_scope_kwargs
 from src.retrieval.vector import vector_search
 from src.security.prompt_guard import scan_query
 from src.security.service_auth import parse_identity, verify_engagement_access
@@ -41,6 +42,7 @@ async def retrieve_auto(request: RetrieveRequest, req: Request):
     # Delegate to the appropriate mode handler
     doc_types = request.filters.doc_types or None
     date_range = request.filters.date_range
+    scope = retrieval_scope_kwargs(request.filters, include_global=request.include_global)
 
     if mode == RetrievalMode.VECTOR:
         chunks, latency = await vector_search(
@@ -49,6 +51,7 @@ async def retrieve_auto(request: RetrieveRequest, req: Request):
             top_k=request.top_k,
             doc_types=doc_types,
             date_range=date_range,
+            **scope,
         )
     elif mode == RetrievalMode.FULLTEXT:
         chunks, latency = await fulltext_search(
@@ -57,6 +60,7 @@ async def retrieve_auto(request: RetrieveRequest, req: Request):
             top_k=request.top_k,
             doc_types=doc_types,
             date_range=date_range,
+            **scope,
         )
     elif mode == RetrievalMode.GRAPH:
         chunks, latency = await graph_search(
@@ -65,6 +69,7 @@ async def retrieve_auto(request: RetrieveRequest, req: Request):
             top_k=request.top_k,
             depth=request.graph_expansion.depth,
             date_range=date_range,
+            **scope,
         )
     elif mode == RetrievalMode.ENTITY_VECTOR:
         chunks, latency = await entity_vector_search(
@@ -73,6 +78,7 @@ async def retrieve_auto(request: RetrieveRequest, req: Request):
             top_k=request.top_k,
             entity_types=request.filters.entity_types or None,
             date_range=date_range,
+            **scope,
         )
     elif mode == RetrievalMode.GRAPH_VECTOR_FULLTEXT:
         chunks, latency = await graph_vector_fulltext_search(
@@ -81,6 +87,7 @@ async def retrieve_auto(request: RetrieveRequest, req: Request):
             top_k=request.top_k,
             doc_types=doc_types,
             date_range=date_range,
+            **scope,
         )
     else:
         chunks, latency = await hybrid_search(
@@ -89,6 +96,7 @@ async def retrieve_auto(request: RetrieveRequest, req: Request):
             top_k=request.top_k,
             doc_types=doc_types,
             date_range=date_range,
+            **scope,
         )
 
     # Optional reranking
@@ -108,12 +116,14 @@ async def retrieve_auto(request: RetrieveRequest, req: Request):
 async def retrieve_vector(request: RetrieveRequest):
     """Vector-only retrieval via Neo4j HNSW index."""
     doc_types = request.filters.doc_types or None
+    scope = retrieval_scope_kwargs(request.filters, include_global=request.include_global)
     chunks, latency = await vector_search(
         query=request.query,
         engagement_id=request.engagement_id,
         top_k=request.top_k,
         doc_types=doc_types,
         date_range=request.filters.date_range,
+        **scope,
     )
 
     return RetrieveResponse(
@@ -129,12 +139,14 @@ async def retrieve_vector(request: RetrieveRequest):
 async def retrieve_fulltext(request: RetrieveRequest):
     """Fulltext-only retrieval via Neo4j Lucene index."""
     doc_types = request.filters.doc_types or None
+    scope = retrieval_scope_kwargs(request.filters, include_global=request.include_global)
     chunks, latency = await fulltext_search(
         query=request.query,
         engagement_id=request.engagement_id,
         top_k=request.top_k,
         doc_types=doc_types,
         date_range=request.filters.date_range,
+        **scope,
     )
 
     return RetrieveResponse(
@@ -149,12 +161,14 @@ async def retrieve_fulltext(request: RetrieveRequest):
 @router.post("/graph", response_model=RetrieveResponse, response_model_by_alias=True)
 async def retrieve_graph(request: RetrieveRequest):
     """Graph-only retrieval via Neo4j traversal."""
+    scope = retrieval_scope_kwargs(request.filters, include_global=request.include_global)
     chunks, latency = await graph_search(
         query=request.query,
         engagement_id=request.engagement_id,
         top_k=request.top_k,
         depth=request.graph_expansion.depth,
         date_range=request.filters.date_range,
+        **scope,
     )
 
     return RetrieveResponse(
@@ -169,12 +183,14 @@ async def retrieve_graph(request: RetrieveRequest):
 @router.post("/entity-vector", response_model=RetrieveResponse, response_model_by_alias=True)
 async def retrieve_entity_vector(request: RetrieveRequest):
     """Entity vector retrieval via Neo4j entity embeddings KNN."""
+    scope = retrieval_scope_kwargs(request.filters, include_global=request.include_global)
     chunks, latency = await entity_vector_search(
         query=request.query,
         engagement_id=request.engagement_id,
         top_k=request.top_k,
         entity_types=request.filters.entity_types or None,
         date_range=request.filters.date_range,
+        **scope,
     )
 
     return RetrieveResponse(
@@ -194,12 +210,14 @@ async def retrieve_entity_vector(request: RetrieveRequest):
 async def retrieve_graph_vector_fulltext(request: RetrieveRequest):
     """Full hybrid retrieval: vector + fulltext + graph expansion."""
     doc_types = request.filters.doc_types or None
+    scope = retrieval_scope_kwargs(request.filters, include_global=request.include_global)
     chunks, latency = await graph_vector_fulltext_search(
         query=request.query,
         engagement_id=request.engagement_id,
         top_k=request.top_k,
         doc_types=doc_types,
         date_range=request.filters.date_range,
+        **scope,
     )
 
     if settings.rerank_enabled:
@@ -218,12 +236,14 @@ async def retrieve_graph_vector_fulltext(request: RetrieveRequest):
 async def retrieve_hybrid(request: RetrieveRequest):
     """Full hybrid retrieval (V+K+G) via Neo4j unified query."""
     doc_types = request.filters.doc_types or None
+    scope = retrieval_scope_kwargs(request.filters, include_global=request.include_global)
     chunks, latency = await hybrid_search(
         query=request.query,
         engagement_id=request.engagement_id,
         top_k=request.top_k,
         doc_types=doc_types,
         date_range=request.filters.date_range,
+        **scope,
     )
 
     if settings.rerank_enabled:
