@@ -1,5 +1,6 @@
 """Docling DocumentConverter wrapper for all supported formats."""
 
+import importlib.util
 import logging
 from pathlib import Path
 from typing import Optional, Union
@@ -13,7 +14,15 @@ from docling.datamodel.pipeline_options import (
 from docling.document_converter import DocumentConverter, PdfFormatOption
 from docling_core.types.doc import DoclingDocument
 
+from src.config import settings
+
 logger = logging.getLogger(__name__)
+
+
+def ocr_languages() -> list[str]:
+    """EasyOCR languages from OCR_LANGUAGES (comma-separated, default "en,id")."""
+    langs = [code.strip() for code in settings.ocr_languages.split(",") if code.strip()]
+    return langs or ["en"]
 
 
 def create_converter(
@@ -26,12 +35,24 @@ def create_converter(
     Args:
         do_ocr: Enable OCR for scanned PDFs and images.
         do_table_structure: Enable table structure recognition.
-        ocr_lang: OCR languages (default: ["en"]).
+        ocr_lang: OCR languages (default: OCR_LANGUAGES setting, "en,id").
 
     Returns:
         Configured DocumentConverter instance.
     """
-    ocr_options = EasyOcrOptions(lang=ocr_lang or ["en"])
+    # Docling raises ImportError at conversion time when the OCR engine is
+    # missing, which fails every PDF, including ones with a text layer.
+    # Degrade to text-layer extraction instead and say so loudly.
+    if do_ocr and importlib.util.find_spec("easyocr") is None:
+        logger.error(
+            "EasyOCR is not installed; converting without OCR. Scanned PDFs will "
+            "produce no text. Install the 'easyocr' dependency to enable OCR."
+        )
+        do_ocr = False
+
+    # Scanned Indonesian statutes need the Indonesian model; English-only OCR
+    # garbles them.
+    ocr_options = EasyOcrOptions(lang=ocr_lang or ocr_languages())
     table_options = TableStructureOptions(do_cell_matching=True)
 
     pdf_pipeline_options = PdfPipelineOptions(
@@ -48,8 +69,9 @@ def create_converter(
     )
 
     logger.info(
-        "DocumentConverter created (ocr=%s, table_structure=%s)",
+        "DocumentConverter created (ocr=%s, ocr_lang=%s, table_structure=%s)",
         do_ocr,
+        ocr_options.lang,
         do_table_structure,
     )
     return converter

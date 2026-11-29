@@ -1,0 +1,37 @@
+# Per-source configuration for src/sourcing (SOURCING_STRATEGY.md §6,
+# SOURCING_STRATEGY_ID.md §3). Schedules are cron expressions read in the
+# descriptor's timezone, not UTC.
+
+- source_id: peraturan_go_id
+  jurisdiction: ID
+  endpoint_style: html_peraturan_go_id
+  base_url: https://peraturan.go.id
+  doc_types: [uu, perppu, pp, perpres]     # Phase 1 scope; ministerial regs via feeds
+  rate_limit_rps: 0.5                       # public portal, be polite
+  schedule: "0 3 * * 0"                     # weekly, Sunday 03:00 WIB
+  timezone: Asia/Jakarta
+  max_documents_per_run: 200                # bounds cost per run; the cursor resumes
+  license: id-public-record                 # public records (UU 14/2008 KIP)
+  enabled: true
+
+# Feed shape not yet verified: jdih.kemenkeu.go.id did not respond from the
+# development network during Phase 0 (2026-11-29). Enable once a connector
+# for its JSON/RSS feed is written and tested against captured responses.
+- source_id: kemenkeu_feed
+  jurisdiction: ID
+  endpoint_style: feed_json
+  base_url: https://jdih.kemenkeu.go.id
+  schedule: "0 4 * * *"                     # daily delta, 04:00 WIB
+  timezone: Asia/Jakarta
+  license: id-public-record
+  enabled: false
+
+# OJK: feed/API shape to be verified (SOURCING_STRATEGY_ID.md §6 item 4).
+- source_id: ojk
+  jurisdiction: ID
+  endpoint_style: feed_json
+  base_url: https://www.ojk.go.id
+  schedule: "0 5 * * 1"
+  timezone: Asia/Jakarta
+  license: id-public-record
+  enabled: false

@@ -12,6 +12,7 @@ from src.api.routes import (
     observability,
     retrieve,
     rlm,
+    sourcing,
     workflow,
 )
 from src.ingestion.task_broker import task_broker
@@ -114,3 +115,4 @@ app.include_router(rlm.router, prefix="/rlm", tags=["rlm"])
 app.include_router(workflow.router, prefix="/workflow", tags=["workflow"])
 app.include_router(observability.router, prefix="/ops", tags=["observability"])
 app.include_router(connectors.router, prefix="/connectors", tags=["connectors"])
+app.include_router(sourcing.router, prefix="/sourcing", tags=["sourcing"])

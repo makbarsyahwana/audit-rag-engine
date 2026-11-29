@@ -81,6 +81,9 @@ class SourceProvenance(BaseModel):
     retrieved_at: Optional[datetime] = None
     language: Optional[str] = None        # "id", "en", "ms", "bilingual"
     document_status: DocumentStatus = DocumentStatus.ACTIVE
+    # Links to other instruments by canonical_id, e.g.
+    # {"amended_by": ["id:uu:19:2016"], "implemented_by": ["id:pp:82:2012"]}
+    relations: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class DocumentMetadata(BaseModel):
@@ -106,6 +109,7 @@ class DocumentMetadata(BaseModel):
     retrieved_at: Optional[datetime] = None
     language: Optional[str] = None
     document_status: DocumentStatus = DocumentStatus.ACTIVE
+    relations: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class DocumentACL(BaseModel):
