@@ -4,7 +4,13 @@ import time
 from fastapi import APIRouter, HTTPException, Request
 
 from src.config import settings
-from src.generation.citations import check_abstention, extract_citations
+from src.generation.citations import (
+    ABSTAIN_CIRCUIT_OPEN,
+    ABSTAIN_GUARDRAIL,
+    ABSTAIN_NO_CHUNKS,
+    abstention_reason,
+    extract_citations,
+)
 from src.generation.llm import invoke_llm_with_usage
 from src.generation.prompts.prompt_router import get_qa_builder
 from src.models.retrieval import (
@@ -87,6 +93,7 @@ async def generate_answer(request: GenerateRequest, req: Request):
             chunks_retrieved=0,
             latency_ms=(time.time() - start) * 1000,
             abstained=True,
+            abstain_reason=ABSTAIN_CIRCUIT_OPEN,
         )
 
     # 1. Route query
@@ -164,6 +171,7 @@ async def generate_answer(request: GenerateRequest, req: Request):
             chunks_retrieved=0,
             latency_ms=latency_ms,
             abstained=True,
+            abstain_reason=ABSTAIN_NO_CHUNKS,
         )
 
     # 4. Build prompt and invoke LLM (include entity context)
@@ -202,8 +210,13 @@ async def generate_answer(request: GenerateRequest, req: Request):
     # 5. Extract citations and confidence
     citations, confidence, cleaned_answer = extract_citations(llm_response, chunks)
 
-    # 6. Check abstention
-    abstained = check_abstention(llm_response)
+    # 6. Check abstention (refusal phrase, or uncited + low confidence)
+    abstain_reason = abstention_reason(
+        llm_response,
+        citations,
+        confidence,
+        confidence_floor=settings.abstain_confidence_floor,
+    )
 
     # 7. Output guardrails (ASI01 + ASI06)
     guard = check_output(
@@ -218,7 +231,8 @@ async def generate_answer(request: GenerateRequest, req: Request):
             f"Reason: {guard.blocked_reason}"
         )
         confidence = 0.0
-        abstained = True
+        abstain_reason = ABSTAIN_GUARDRAIL
+    abstained = abstain_reason is not None
 
     latency_ms = (time.time() - start) * 1000
 
@@ -254,6 +268,7 @@ async def generate_answer(request: GenerateRequest, req: Request):
         chunks_retrieved=len(chunks),
         latency_ms=latency_ms,
         abstained=abstained,
+        abstain_reason=abstain_reason,
         model=settings.llm_model,
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,

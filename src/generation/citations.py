@@ -72,8 +72,36 @@ def extract_citations(
     return citations, confidence, cleaned
 
 
+# Refusal phrases in English and Bahasa Indonesia. Legal-mode answers over the
+# Indonesian corpus may come back in Bahasa, so an English-only list misses them.
+ABSTENTION_PHRASES = (
+    "don't have sufficient evidence",
+    "do not have sufficient evidence",
+    "insufficient evidence",
+    "cannot answer",
+    "no relevant information",
+    "not enough information",
+    "unable to find",
+    "no supporting evidence",
+    "tidak cukup bukti",
+    "bukti yang cukup",
+    "tidak dapat menjawab",
+    "tidak bisa menjawab",
+    "tidak ditemukan informasi",
+    "tidak ada informasi yang relevan",
+    "informasi tidak tersedia",
+)
+
+# Reasons reported in GenerateResponse.abstain_reason.
+ABSTAIN_NO_CHUNKS = "no_chunks"
+ABSTAIN_LLM_REFUSED = "llm_refused"
+ABSTAIN_NO_CITATIONS = "no_citations_low_confidence"
+ABSTAIN_GUARDRAIL = "guardrail_blocked"
+ABSTAIN_CIRCUIT_OPEN = "circuit_open"
+
+
 def check_abstention(llm_response: str) -> bool:
-    """Check if the LLM response indicates abstention (insufficient evidence).
+    """Check if the LLM response uses a refusal phrase (English or Bahasa).
 
     Args:
         llm_response: The LLM response text.
@@ -81,14 +109,29 @@ def check_abstention(llm_response: str) -> bool:
     Returns:
         True if the response indicates abstention.
     """
-    abstention_phrases = [
-        "don't have sufficient evidence",
-        "insufficient evidence",
-        "cannot answer",
-        "no relevant information",
-        "not enough information",
-        "unable to find",
-        "no supporting evidence",
-    ]
     lower_response = llm_response.lower()
-    return any(phrase in lower_response for phrase in abstention_phrases)
+    return any(phrase in lower_response for phrase in ABSTENTION_PHRASES)
+
+
+def abstention_reason(
+    llm_response: str,
+    citations: list[Citation],
+    confidence: float,
+    *,
+    confidence_floor: float,
+) -> str | None:
+    """Decide whether a generated answer is an abstention, and why.
+
+    Phrase matching alone misses reworded or translated refusals, so an answer
+    that cites nothing and reports confidence below *confidence_floor* also
+    counts. Every QA prompt requires a [CITE:...] for each claim, so an
+    uncited, low-confidence answer is not a usable answer.
+
+    Returns:
+        An ABSTAIN_* reason, or None when the answer stands.
+    """
+    if check_abstention(llm_response):
+        return ABSTAIN_LLM_REFUSED
+    if not citations and confidence < confidence_floor:
+        return ABSTAIN_NO_CITATIONS
+    return None

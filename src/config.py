@@ -45,6 +45,18 @@ class Settings(BaseSettings):
     # Retrieval defaults
     retrieval_top_k: int = 10
     rerank_enabled: bool = False
+    # The vector index returns the nearest nodes across every engagement and the
+    # global corpus; scope filters run afterwards and can only remove rows. Fetch
+    # top_k * multiplier candidates (capped) so enough in-scope chunks survive.
+    vector_candidate_multiplier: int = 10
+    vector_candidate_cap: int = 500
+    # Vector hits scoring below this are dropped before generation. Neo4j cosine
+    # scores are normalized to [0, 1]; 0.0 disables the floor. Calibrate per
+    # embedding model against the UAT corpus before raising it.
+    retrieval_min_vector_score: float = 0.0
+    # An answer with no valid citations and confidence below this is treated as
+    # an abstention even if the LLM did not use a refusal phrase.
+    abstain_confidence_floor: float = 0.2
 
     # Security (ASI03 — service-to-service auth)
     service_auth_token: str = ""  # Set via SERVICE_AUTH_TOKEN env var

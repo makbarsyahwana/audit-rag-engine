@@ -164,6 +164,9 @@ class GenerateResponse(CamelCaseModel):
     chunks_retrieved: int = 0
     latency_ms: float = 0.0
     abstained: bool = False
+    # Why the answer was withheld: no_chunks | llm_refused |
+    # no_citations_low_confidence | guardrail_blocked | circuit_open
+    abstain_reason: Optional[str] = None
     model: str = ""  # LLM model name used for generation (consumed by NestJS)
     prompt_tokens: int = 0
     completion_tokens: int = 0

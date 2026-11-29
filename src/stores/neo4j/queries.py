@@ -154,9 +154,34 @@ def _date_range_clause(
     return " AND " + " AND ".join(parts)
 
 
+def _vector_k_params(top_k: int) -> dict[str, Any]:
+    """Params for vector index queries: final size, candidate pool, score floor.
+
+    ``db.index.vector.queryNodes`` returns the nearest nodes across every
+    engagement and the global corpus. Scope filters run after it and can only
+    remove rows, so asking the index for exactly ``top_k`` lets other scopes
+    crowd out the caller's own chunks. Ask for ``candidate_k`` instead, filter,
+    then ``LIMIT $top_k``.
+    """
+    candidate_k = max(
+        top_k,
+        min(top_k * settings.vector_candidate_multiplier, settings.vector_candidate_cap),
+    )
+    return {
+        "top_k": top_k,
+        "candidate_k": candidate_k,
+        "min_vector_score": settings.retrieval_min_vector_score,
+    }
+
+
 # ------------------------------------------------------------------
 # Vector search
 # ------------------------------------------------------------------
+#
+# Scope predicates that reference ``doc`` (jurisdiction filters) must run in a
+# ``WITH ... WHERE`` after the OPTIONAL MATCH on Document. A WHERE attached to
+# an OPTIONAL MATCH only nulls the optional variables; the row survives, which
+# would let other engagements' chunks through with ``doc = null``.
 
 
 async def vector_search(
@@ -175,7 +200,7 @@ async def vector_search(
     """Vector similarity search over chunk embeddings."""
     params: dict[str, Any] = {
         "query_embedding": query_embedding,
-        "top_k": top_k,
+        **_vector_k_params(top_k),
     }
     scope_where, scope_params, needs_doc = _chunk_scope_where(
         engagement_id,
@@ -189,12 +214,14 @@ async def vector_search(
         where_clause += " AND chunk.doc_type IN $doc_types"
         params["doc_types"] = doc_types
     where_clause += _date_range_clause("chunk", date_start, date_end, params)
+    where_clause += " AND score >= $min_vector_score"
 
     if needs_doc:
         query = f"""
-    CALL db.index.vector.queryNodes('chunk_embeddings', $top_k, $query_embedding)
+    CALL db.index.vector.queryNodes('chunk_embeddings', $candidate_k, $query_embedding)
     YIELD node AS chunk, score
     OPTIONAL MATCH (chunk)-[:BELONGS_TO]->(doc:Document)
+    WITH chunk, score, doc
     {where_clause}
     RETURN chunk, score, doc
     ORDER BY score DESC
@@ -202,7 +229,7 @@ async def vector_search(
     """
     else:
         query = f"""
-    CALL db.index.vector.queryNodes('chunk_embeddings', $top_k, $query_embedding)
+    CALL db.index.vector.queryNodes('chunk_embeddings', $candidate_k, $query_embedding)
     YIELD node AS chunk, score
     {where_clause}
     OPTIONAL MATCH (chunk)-[:BELONGS_TO]->(doc:Document)
@@ -257,6 +284,7 @@ async def fulltext_search(
     CALL db.index.fulltext.queryNodes('chunk_fulltext', $query_text)
     YIELD node AS chunk, score
     OPTIONAL MATCH (chunk)-[:BELONGS_TO]->(doc:Document)
+    WITH chunk, score, doc
     {where_clause}
     RETURN chunk, score, doc
     ORDER BY score DESC
@@ -329,6 +357,7 @@ async def graph_search(
     LIMIT $top_k
     OPTIONAL MATCH (entity)-[:MENTIONED_IN]->(chunk:Chunk)
     OPTIONAL MATCH (chunk)-[:BELONGS_TO]->(doc:Document)
+    WITH entity, score, chunk, doc
     {chunk_where}
     OPTIONAL MATCH (entity)-[rel:RELATES_TO]-(related:Entity)
     RETURN entity, score,
@@ -362,9 +391,11 @@ async def entity_vector_search(
     params: dict[str, Any] = {
         "query_embedding": query_embedding,
         "engagement_ids": _engagement_scope(engagement_id, include_global=include_global),
-        "top_k": top_k,
+        **_vector_k_params(top_k),
     }
-    where_clause = "WHERE entity.engagement_id IN $engagement_ids"
+    where_clause = (
+        "WHERE entity.engagement_id IN $engagement_ids AND score >= $min_vector_score"
+    )
     if entity_types:
         where_clause += " AND entity.type IN $entity_types"
         params["entity_types"] = entity_types
@@ -385,7 +416,7 @@ async def entity_vector_search(
     )
 
     query = f"""
-    CALL db.index.vector.queryNodes('entity_embeddings', $top_k, $query_embedding)
+    CALL db.index.vector.queryNodes('entity_embeddings', $candidate_k, $query_embedding)
     YIELD node AS entity, score
     {where_clause}
     WITH entity, score
@@ -393,6 +424,7 @@ async def entity_vector_search(
     LIMIT $top_k
     OPTIONAL MATCH (entity)-[:MENTIONED_IN]->(chunk:Chunk)
     OPTIONAL MATCH (chunk)-[:BELONGS_TO]->(doc:Document)
+    WITH entity, score, chunk, doc
     {chunk_where}
     OPTIONAL MATCH (entity)-[rel:RELATES_TO]-(related:Entity)
     RETURN entity, score,
@@ -427,7 +459,7 @@ async def hybrid_search(
     """Full hybrid retrieval: vector + fulltext + graph expansion."""
     params: dict[str, Any] = {
         "query_embedding": query_embedding,
-        "top_k": top_k,
+        **_vector_k_params(top_k),
     }
     scope_where, scope_params, needs_doc = _chunk_scope_where(
         engagement_id,
@@ -441,12 +473,14 @@ async def hybrid_search(
         where_clause += " AND chunk.doc_type IN $doc_types"
         params["doc_types"] = doc_types
     where_clause += _date_range_clause("chunk", date_start, date_end, params)
+    where_clause += " AND score >= $min_vector_score"
 
     if needs_doc:
         query = f"""
-    CALL db.index.vector.queryNodes('chunk_embeddings', $top_k, $query_embedding)
+    CALL db.index.vector.queryNodes('chunk_embeddings', $candidate_k, $query_embedding)
     YIELD node AS chunk, score
     OPTIONAL MATCH (chunk)-[:BELONGS_TO]->(doc:Document)
+    WITH chunk, score, doc
     {where_clause}
     OPTIONAL MATCH (entity:Entity)-[:MENTIONED_IN]->(chunk)
     OPTIONAL MATCH (entity)-[rel:RELATES_TO]-(related:Entity)
@@ -458,7 +492,7 @@ async def hybrid_search(
     """
     else:
         query = f"""
-    CALL db.index.vector.queryNodes('chunk_embeddings', $top_k, $query_embedding)
+    CALL db.index.vector.queryNodes('chunk_embeddings', $candidate_k, $query_embedding)
     YIELD node AS chunk, score
     {where_clause}
     OPTIONAL MATCH (chunk)-[:BELONGS_TO]->(doc:Document)
@@ -503,7 +537,7 @@ async def graph_vector_fulltext_search(
     params: dict[str, Any] = {
         "query_embedding": query_embedding,
         "query_text": query_text,
-        "top_k": top_k,
+        **_vector_k_params(top_k),
     }
     scope_pred, scope_params, needs_doc = _chunk_scope_predicate(
         engagement_id,
@@ -527,29 +561,40 @@ async def graph_vector_fulltext_search(
     where_filter += _date_range_clause("chunk", date_start, date_end, params)
     ft_where_filter = where_filter.replace("chunk.", "ft_chunk.")
 
+    vector_where = f"WHERE {scope_pred}{where_filter} AND score >= $min_vector_score"
+    ft_where = f"WHERE {ft_scope_pred}{ft_where_filter}"
     if needs_doc:
         vector_scope = f"""
-    OPTIONAL MATCH (chunk)-[:BELONGS_TO]->(doc:Document)
-    WHERE {scope_pred}{where_filter}"""
+        OPTIONAL MATCH (chunk)-[:BELONGS_TO]->(doc:Document)
+        WITH chunk, score, doc
+        {vector_where}"""
         ft_scope = f"""
-    OPTIONAL MATCH (ft_chunk)-[:BELONGS_TO]->(ft_doc:Document)
-    WHERE {ft_scope_pred}{ft_where_filter}"""
+        OPTIONAL MATCH (ft_chunk)-[:BELONGS_TO]->(ft_doc:Document)
+        WITH ft_chunk, ft_score, ft_doc
+        {ft_where}"""
     else:
-        vector_scope = f"WHERE {scope_pred}{where_filter}"
-        ft_scope = f"WHERE {ft_scope_pred}{ft_where_filter}"
+        vector_scope = vector_where
+        ft_scope = ft_where
 
+    # Each branch runs in its own subquery so it always yields exactly one row
+    # (a possibly empty list). Chained top-level CALLs would drop every vector
+    # hit whenever the fulltext index matched nothing.
     query = f"""
-    // Vector KNN hits
-    CALL db.index.vector.queryNodes('chunk_embeddings', $top_k, $query_embedding)
-    YIELD node AS chunk, score
-    {vector_scope}
-    WITH collect({{chunk: chunk, score: score}}) AS vector_hits
+    // Vector KNN hits: over-fetch, then scope
+    CALL {{
+        CALL db.index.vector.queryNodes('chunk_embeddings', $candidate_k, $query_embedding)
+        YIELD node AS chunk, score
+        {vector_scope}
+        RETURN collect({{chunk: chunk, score: score}}) AS vector_hits
+    }}
 
     // Fulltext hits
-    CALL db.index.fulltext.queryNodes('chunk_fulltext', $query_text)
-    YIELD node AS ft_chunk, score AS ft_score
-    {ft_scope}
-    WITH vector_hits, collect({{chunk: ft_chunk, score: ft_score * 0.8}}) AS ft_hits
+    CALL {{
+        CALL db.index.fulltext.queryNodes('chunk_fulltext', $query_text)
+        YIELD node AS ft_chunk, score AS ft_score
+        {ft_scope}
+        RETURN collect({{chunk: ft_chunk, score: ft_score * 0.8}}) AS ft_hits
+    }}
 
     // Merge and deduplicate
     WITH vector_hits + ft_hits AS all_hits
