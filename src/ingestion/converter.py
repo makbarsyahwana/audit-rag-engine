@@ -25,6 +25,42 @@ def ocr_languages() -> list[str]:
     return langs or ["en"]
 
 
+# A page with fewer extractable characters than this is treated as a scan.
+MIN_TEXT_LAYER_CHARS = 50
+_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
+
+
+def needs_ocr(file_data: bytes, filename: str) -> bool:
+    """Whether a document needs the OCR pipeline.
+
+    Docling OCRs every embedded image above a small area threshold, even on
+    pages that already carry a text layer (signatures, seals, logos). On
+    recent Indonesian statutes that made conversion ~10x slower for no text
+    gain (Phase 0, 2026-11-29). OCR only when some PDF page has no usable
+    text layer, or for images.
+    """
+    suffix = Path(filename).suffix.lower()
+    if suffix in _IMAGE_SUFFIXES:
+        return True
+    if suffix != ".pdf":
+        return False  # Office/text formats are parsed, not rasterised
+    try:
+        import pypdfium2 as pdfium
+
+        pdf = pdfium.PdfDocument(file_data)
+        try:
+            for index in range(len(pdf)):
+                text = pdf[index].get_textpage().get_text_range()
+                if len(text.strip()) < MIN_TEXT_LAYER_CHARS:
+                    return True
+            return False
+        finally:
+            pdf.close()
+    except Exception as exc:  # unreadable here: let Docling decide, with OCR
+        logger.warning("Text-layer check failed for %s (%s); using OCR", filename, exc)
+        return True
+
+
 def create_converter(
     do_ocr: bool = True,
     do_table_structure: bool = True,

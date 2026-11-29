@@ -19,7 +19,7 @@ from typing import Any, Optional
 from src.config import settings
 from src.graph.extractor import extract_entities_and_relationships
 from src.ingestion.chunker import chunk_document
-from src.ingestion.converter import convert_document, create_converter
+from src.ingestion.converter import convert_document, create_converter, needs_ocr
 from src.ingestion.embedder import embed_texts
 from src.ingestion.scope import normalize_jurisdiction, resolve_engagement_id
 from src.ingestion.task_broker import QUEUE_EXTRACT, QUEUE_POSTPROCESS, task_broker
@@ -40,14 +40,14 @@ from src.stores.object_store import object_store
 
 logger = logging.getLogger(__name__)
 
-_converter = None
+_converters: dict[bool, Any] = {}
 
 
-def _get_converter():
-    global _converter
-    if _converter is None:
-        _converter = create_converter()
-    return _converter
+def _get_converter(ocr: bool = True):
+    """Cached converters: one with OCR (scans, images), one without (text-layer PDFs)."""
+    if ocr not in _converters:
+        _converters[ocr] = create_converter(do_ocr=ocr)
+    return _converters[ocr]
 
 
 def _parse_provenance(raw: Any) -> SourceProvenance:
@@ -223,7 +223,9 @@ async def run_ingestion_pipeline(
         with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tmp:
             tmp.write(file_data)
             tmp.flush()
-            docling_doc = convert_document(tmp.name, converter=_get_converter())
+            docling_doc = convert_document(
+                tmp.name, converter=_get_converter(needs_ocr(file_data, filename))
+            )
 
         try:
             docling_json = docling_doc.model_dump() if hasattr(docling_doc, "model_dump") else None
@@ -429,7 +431,9 @@ async def process_handler(payload: dict[str, Any]) -> None:
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tmp:
         tmp.write(file_data)
         tmp.flush()
-        docling_doc = convert_document(tmp.name, converter=_get_converter())
+        docling_doc = convert_document(
+            tmp.name, converter=_get_converter(needs_ocr(file_data, filename))
+        )
 
     # Chunk
     chunk_dicts = chunk_document(docling_doc)
