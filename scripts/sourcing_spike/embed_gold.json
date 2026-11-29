@@ -10,7 +10,7 @@
   {"q": "Can a data subject withdraw their consent to processing?", "doc": "id-uu-27-2022", "pasal": 9, "check": "menarik kembali persetujuan"},
   {"q": "Does a data subject have the right to have their personal data erased?", "doc": "id-uu-27-2022", "pasal": 8, "check": "menghapus"},
   {"q": "Can a person object to decisions based solely on automated processing or profiling?", "doc": "id-uu-27-2022", "pasal": 10, "check": "otomatis"},
-  {"q": "Is there a right to receive and transfer personal data in a commonly used format (data portability)?", "doc": "id-uu-27-2022", "pasal": 13, "check": "format yang umum"},
+  {"q": "Is there a right to receive and transfer personal data in a commonly used format (data portability)?", "doc": "id-uu-27-2022", "pasal": 13, "check": "format yang lazim"},
   {"q": "How long is the transition period for controllers to comply with the personal data protection law?", "doc": "id-uu-27-2022", "pasal": 74, "check": "2 (dua) tahun"},
   {"q": "How does the law define personal data?", "doc": "id-uu-27-2022", "pasal": 1, "check": "orang perseorangan"},
   {"q": "What extra obligations apply when processing children's personal data?", "doc": "id-uu-27-2022", "pasal": 25, "check": "anak"},

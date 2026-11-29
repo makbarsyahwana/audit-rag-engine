@@ -22,6 +22,7 @@ Models (skipped with a note when unavailable):
 from __future__ import annotations
 
 import asyncio
+import difflib
 import json
 import math
 import re
@@ -88,6 +89,24 @@ async def embed(client: httpx.AsyncClient, spec: dict, texts: list[str]) -> list
     return vectors
 
 
+def phrase_present(phrase: str, text: str, min_ratio: float = 0.8) -> bool:
+    """Typo-tolerant check: every word of *phrase* has a close match in *text*.
+
+    The portal's PDF text layers carry the publisher's OCR slips
+    ("persetqjuan" for "persetujuan"), so exact matching rejects valid gold
+    articles. Numbers and short words must match exactly.
+    """
+    tokens = set(re.findall(r"[\w,]+", text.lower()))
+    for word in re.findall(r"[\w,]+", phrase.lower()):
+        if word in tokens:
+            continue
+        if len(word) <= 3 or word.replace(",", "").isdigit():
+            return False
+        if not difflib.get_close_matches(word, tokens, n=1, cutoff=min_ratio):
+            return False
+    return True
+
+
 def cosine(a: list[float], b: list[float]) -> float:
     dot = sum(x * y for x, y in zip(a, b))
     na = math.sqrt(sum(x * x for x in a))
@@ -99,12 +118,16 @@ async def main(texts_dir: Path, gold_path: Path, out_path: Path) -> None:
     articles: list[dict] = []
     for path in sorted(texts_dir.glob("*.md")):
         articles.extend(split_articles(path.stem, path.read_text(encoding="utf-8")))
-    index = {(a["doc"], a["pasal"]): i for i, a in enumerate(articles)}
+    # First occurrence wins: the elucidation (Penjelasan) at the end of a
+    # statute repeats "Pasal N" headings, usually followed by "Cukup jelas".
+    index: dict[tuple[str, int], int] = {}
+    for i, a in enumerate(articles):
+        index.setdefault((a["doc"], a["pasal"]), i)
 
     gold, rejected = [], []
     for item in json.loads(gold_path.read_text()):
         i = index.get((item["doc"], item["pasal"]))
-        if i is None or item["check"].lower() not in articles[i]["text"].lower():
+        if i is None or not phrase_present(item["check"], articles[i]["text"]):
             rejected.append(item)
         else:
             gold.append({**item, "target": i})
