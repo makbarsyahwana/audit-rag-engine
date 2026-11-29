@@ -61,13 +61,33 @@ class Neo4jStore:
         filename: str,
         doc_type: str,
         jurisdiction: str | None = None,
+        *,
+        document_status: str = "active",
+        provenance: dict[str, Any] | None = None,
     ) -> None:
         await writes.upsert_document_node(
-            self.driver, document_id, engagement_id, filename, doc_type, jurisdiction
+            self.driver,
+            document_id,
+            engagement_id,
+            filename,
+            doc_type,
+            jurisdiction,
+            document_status=document_status,
+            provenance=provenance,
+        )
+
+    async def supersede_previous_versions(
+        self, document_id: str, canonical_id: str, jurisdiction: str | None
+    ) -> list[str]:
+        return await writes.supersede_previous_versions(
+            self.driver, document_id, canonical_id, jurisdiction
         )
 
     async def upsert_entity(self, entity: dict[str, Any]) -> None:
         await writes.upsert_entity(self.driver, entity)
+
+    async def set_entity_embeddings(self, rows: list[dict[str, Any]]) -> None:
+        await writes.set_entity_embeddings(self.driver, rows)
 
     async def upsert_entities_batch(self, entities: list[dict[str, Any]]) -> None:
         await writes.upsert_entities_batch(self.driver, entities)

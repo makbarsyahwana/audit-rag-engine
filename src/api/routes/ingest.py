@@ -1,18 +1,16 @@
 import logging
-import uuid
-from datetime import UTC, datetime
 from typing import Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 
 from src.config import settings
+from src.ingestion.enqueue import enqueue_document
 from src.ingestion.stages import run_ingestion_pipeline
-from src.ingestion.task_broker import QUEUE_PROCESS, task_broker
+from src.ingestion.task_broker import task_broker
 from src.models.document import IngestResponse, JobStatusResponse, ProcessingStatus
 from src.security.file_validator import validate_file
 from src.security.service_auth import parse_identity, verify_engagement_access
 from src.stores.document_store import document_store
-from src.stores.object_store import object_store
 
 _CHUNK = 64 * 1024  # 64 KiB read chunks
 
@@ -45,74 +43,6 @@ async def _read_with_limit(file: UploadFile) -> bytes:
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-
-async def _enqueue_document(
-    file_data: bytes,
-    filename: str,
-    engagement_id: str,
-    doc_type: str = "other",
-    corpus_scope: str = "engagement",
-    confidentiality_level: str = "internal",
-    source_system: str = "upload",
-    title: Optional[str] = None,
-    tags: Optional[list[str]] = None,
-    framework: Optional[str] = None,
-    clause_id: Optional[str] = None,
-    control_id: Optional[str] = None,
-    content_type: str = "application/octet-stream",
-    jurisdiction: Optional[str] = None,
-) -> dict:
-    """Upload file to S3 and publish ingestion job to RabbitMQ.
-
-    Returns immediately with job_id and document_id.
-    """
-    job_id = str(uuid.uuid4())
-    document_id = str(uuid.uuid4())
-
-    # Upload to S3
-    s3_key = f"{engagement_id}/{document_id}/{filename}"
-    object_store.upload_file(s3_key, file_data, content_type)
-
-    # Create job tracking record
-    await document_store.create_job({
-        "job_id": job_id,
-        "document_id": document_id,
-        "filename": filename,
-        "status": ProcessingStatus.PENDING,
-        "started_at": datetime.now(UTC),
-        "chunks_created": 0,
-        "entities_extracted": 0,
-        "stage": "queued",
-    })
-
-    # Publish to RabbitMQ process queue
-    await task_broker.publish(QUEUE_PROCESS, {
-        "job_id": job_id,
-        "document_id": document_id,
-        "engagement_id": engagement_id,
-        "s3_key": s3_key,
-        "filename": filename,
-        "doc_type": doc_type,
-        "corpus_scope": corpus_scope,
-        "confidentiality_level": confidentiality_level,
-        "source_system": source_system,
-        "title": title,
-        "tags": tags or [],
-        "framework": framework,
-        "clause_id": clause_id,
-        "control_id": control_id,
-        "content_type": content_type,
-        "jurisdiction": jurisdiction,
-    })
-
-    logger.info("Enqueued ingestion: job=%s, file=%s", job_id, filename)
-    return {
-        "job_id": job_id,
-        "document_id": document_id,
-        "filename": filename,
-        "status": "queued",
-    }
 
 
 @router.post("/document", response_model=IngestResponse)
@@ -191,7 +121,7 @@ async def ingest_document(
         )
 
     # Async path: enqueue to RabbitMQ
-    result = await _enqueue_document(
+    result = await enqueue_document(
         file_data=file_data,
         filename=file.filename,
         engagement_id=engagement_id,
@@ -266,7 +196,7 @@ async def ingest_batch(
                 content_type=file.content_type or "application/octet-stream",
             )
         else:
-            result = await _enqueue_document(
+            result = await enqueue_document(
                 file_data=file_data,
                 filename=file.filename,
                 engagement_id=engagement_id,

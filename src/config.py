@@ -67,6 +67,10 @@ class Settings(BaseSettings):
     # Security (ASI02 — token budget)
     llm_request_timeout: int = 60  # seconds
     llm_daily_token_budget: int = 0  # 0 = unlimited
+    # Budget for the reserved global engagement (shared legal/framework corpus).
+    # Kept separate so bulk legal ingest neither borrows a client's budget nor
+    # gets cut off by it. 0 = unlimited.
+    global_daily_token_budget: int = 0
     llm_circuit_breaker_threshold: int = 5  # consecutive failures before open
     llm_circuit_breaker_reset: int = 60  # seconds before half-open
 

@@ -107,12 +107,23 @@ class TokenBudget:
 
         return self._usage.get(key, UsageRecord(date=self._today()))
 
+    @staticmethod
+    def budget_for(engagement_id: str) -> int:
+        """Daily token limit for an engagement (0 = unlimited).
+
+        The global corpus has its own limit: one reserved engagement absorbs
+        all shared-corpus work, so the per-client limit does not fit it.
+        """
+        if engagement_id == settings.global_engagement_id:
+            return settings.global_daily_token_budget
+        return settings.llm_daily_token_budget
+
     async def check_budget(self, engagement_id: str) -> bool:
         """Check if engagement is within daily token budget.
 
         Returns True if allowed, False if budget exceeded.
         """
-        budget = settings.llm_daily_token_budget
+        budget = self.budget_for(engagement_id)
         if budget <= 0:
             return True  # Unlimited
 

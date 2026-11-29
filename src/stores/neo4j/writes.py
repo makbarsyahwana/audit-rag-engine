@@ -52,6 +52,21 @@ async def upsert_chunks_batch(driver: AsyncDriver, chunks: list[dict[str, Any]])
         await session.run(query, chunks=chunks)
 
 
+# Provenance properties copied onto the Document node so retrieval and
+# citations can read them without a MongoDB round trip.
+PROVENANCE_FIELDS = (
+    "title",
+    "source_id",
+    "source_url",
+    "canonical_id",
+    "license",
+    "attribution",
+    "is_official",
+    "retrieved_at",
+    "language",
+)
+
+
 async def upsert_document_node(
     driver: AsyncDriver,
     document_id: str,
@@ -59,18 +74,31 @@ async def upsert_document_node(
     filename: str,
     doc_type: str,
     jurisdiction: str | None = None,
+    *,
+    document_status: str = "active",
+    provenance: dict[str, Any] | None = None,
 ) -> None:
-    """Upsert a Document node and link chunks to it."""
+    """Upsert a Document node, link its chunks, and stamp document_status on them.
+
+    ``document_status`` is copied onto every chunk so retrieval can drop
+    superseded or repealed instruments without matching the Document node.
+    """
     normalized_jurisdiction = (jurisdiction or "").strip().upper() or None
+    prov = {k: (provenance or {}).get(k) for k in PROVENANCE_FIELDS}
+    if prov.get("retrieved_at") is not None:
+        prov["retrieved_at"] = str(prov["retrieved_at"])
     query = """
     MERGE (d:Document {id: $document_id})
     SET d.engagement_id = $engagement_id,
         d.filename = $filename,
         d.doc_type = $doc_type,
-        d.jurisdiction = $jurisdiction
+        d.jurisdiction = $jurisdiction,
+        d.document_status = $document_status,
+        d += $provenance
     WITH d
     MATCH (c:Chunk {document_id: $document_id})
     MERGE (c)-[:BELONGS_TO]->(d)
+    SET c.document_status = $document_status
     """
     async with driver.session() as session:
         await session.run(
@@ -80,16 +108,57 @@ async def upsert_document_node(
             filename=filename,
             doc_type=doc_type,
             jurisdiction=normalized_jurisdiction,
+            document_status=document_status,
+            provenance={k: v for k, v in prov.items() if v is not None},
         )
 
 
+async def supersede_previous_versions(
+    driver: AsyncDriver,
+    document_id: str,
+    canonical_id: str,
+    jurisdiction: str | None,
+) -> list[str]:
+    """Mark older active versions of the same instrument as superseded.
+
+    Links ``(new)-[:SUPERSEDES]->(old)`` and flips the old Document and its
+    chunks to ``superseded`` so default retrieval stops returning them.
+
+    Returns:
+        Ids of the documents that were superseded.
+    """
+    query = """
+    MATCH (new:Document {id: $document_id})
+    MATCH (old:Document {canonical_id: $canonical_id})
+    WHERE old.id <> $document_id
+      AND coalesce(old.jurisdiction, '') = coalesce($jurisdiction, '')
+      AND coalesce(old.document_status, 'active') = 'active'
+    MERGE (new)-[:SUPERSEDES]->(old)
+    SET old.document_status = 'superseded'
+    WITH DISTINCT old
+    OPTIONAL MATCH (c:Chunk {document_id: old.id})
+    SET c.document_status = 'superseded'
+    RETURN collect(DISTINCT old.id) AS superseded
+    """
+    async with driver.session() as session:
+        result = await session.run(
+            query,
+            document_id=document_id,
+            canonical_id=canonical_id,
+            jurisdiction=(jurisdiction or "").strip().upper() or None,
+        )
+        record = await result.single()
+        return list(record["superseded"]) if record else []
+
+
 async def upsert_entity(driver: AsyncDriver, entity: dict[str, Any]) -> None:
-    """Upsert an Entity node."""
+    """Upsert an Entity node (all fields; use set_entity_embeddings for vectors only)."""
     query = """
     MERGE (e:Entity {id: $entity_id})
     SET e.name = $name,
         e.type = $type,
         e.engagement_id = $engagement_id,
+        e.jurisdiction = $jurisdiction,
         e.description = $description,
         e.source_chunk_ids = $source_chunk_ids,
         e.source_document_ids = $source_document_ids,
@@ -99,7 +168,24 @@ async def upsert_entity(driver: AsyncDriver, entity: dict[str, Any]) -> None:
         e.embedding = $embedding
     """
     async with driver.session() as session:
-        await session.run(query, **entity)
+        await session.run(query, **{"jurisdiction": None, **entity})
+
+
+async def set_entity_embeddings(
+    driver: AsyncDriver, rows: list[dict[str, Any]]
+) -> None:
+    """Set only the embedding on existing Entity nodes.
+
+    Rows are ``{"entity_id": str, "embedding": list[float]}``. Unlike
+    upsert_entity this leaves name, type, provenance and confidentiality alone.
+    """
+    query = """
+    UNWIND $rows AS row
+    MATCH (e:Entity {id: row.entity_id})
+    SET e.embedding = row.embedding
+    """
+    async with driver.session() as session:
+        await session.run(query, rows=rows)
 
 
 async def upsert_entities_batch(driver: AsyncDriver, entities: list[dict[str, Any]]) -> None:
@@ -110,6 +196,7 @@ async def upsert_entities_batch(driver: AsyncDriver, entities: list[dict[str, An
     SET e.name = ent.name,
         e.type = ent.type,
         e.engagement_id = ent.engagement_id,
+        e.jurisdiction = ent.jurisdiction,
         e.description = ent.description,
         e.source_chunk_ids = ent.source_chunk_ids,
         e.source_document_ids = ent.source_document_ids,
@@ -171,10 +258,15 @@ async def delete_document_data(driver: AsyncDriver, document_id: str) -> None:
 
 
 async def deduplicate_entities(driver: AsyncDriver, engagement_id: str) -> int:
-    """Merge duplicate entities within an engagement (same name+type)."""
+    """Merge duplicate entities within an engagement (same name + type + jurisdiction).
+
+    Jurisdiction is part of the key because the global corpus holds laws from
+    several countries: two unrelated "Article 40"s must not merge.
+    """
     query = """
     MATCH (e:Entity {engagement_id: $engagement_id})
-    WITH e.name AS name, e.type AS type, collect(e) AS dupes
+    WITH e.name AS name, e.type AS type, coalesce(e.jurisdiction, '') AS jurisdiction,
+         collect(e) AS dupes
     WHERE size(dupes) > 1
     WITH dupes
     UNWIND dupes[1..] AS dup

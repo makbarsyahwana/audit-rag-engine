@@ -21,13 +21,16 @@ from src.graph.extractor import extract_entities_and_relationships
 from src.ingestion.chunker import chunk_document
 from src.ingestion.converter import convert_document, create_converter
 from src.ingestion.embedder import embed_texts
+from src.ingestion.scope import normalize_jurisdiction, resolve_engagement_id
 from src.ingestion.task_broker import QUEUE_EXTRACT, QUEUE_POSTPROCESS, task_broker
 from src.models.chunk import ChunkMetadata, ChunkRecord
 from src.models.document import (
     DocumentACL,
     DocumentMetadata,
     DocumentRecord,
+    DocumentStatus,
     ProcessingStatus,
+    SourceProvenance,
 )
 from src.security.circuit_breaker import llm_circuit_breaker
 from src.security.content_sanitizer import sanitize_text
@@ -45,6 +48,74 @@ def _get_converter():
     if _converter is None:
         _converter = create_converter()
     return _converter
+
+
+def _parse_provenance(raw: Any) -> SourceProvenance:
+    """Validate the optional source_metadata payload (empty for uploads)."""
+    if isinstance(raw, SourceProvenance):
+        return raw
+    return SourceProvenance.model_validate(raw or {})
+
+
+def _build_metadata(
+    *,
+    title: Optional[str],
+    filename: str,
+    tags: Optional[list[str]],
+    framework: Optional[str],
+    clause_id: Optional[str],
+    control_id: Optional[str],
+    provenance: SourceProvenance,
+) -> DocumentMetadata:
+    return DocumentMetadata(
+        title=title or filename,
+        tags=tags or [],
+        framework=framework,
+        clause_id=clause_id,
+        control_id=control_id,
+        **provenance.model_dump(),
+    )
+
+
+async def _finalize_document_node(
+    *,
+    document_id: str,
+    engagement_id: str,
+    filename: str,
+    doc_type: str,
+    jurisdiction: Optional[str],
+    title: Optional[str],
+    provenance: SourceProvenance,
+) -> None:
+    """Create the Neo4j Document node, then retire older versions of the instrument.
+
+    A sourced law that is re-published (amended) keeps its canonical_id; the
+    new document becomes the active one and the old version and its chunks are
+    marked superseded so default retrieval stops citing outdated text.
+    """
+    await neo4j_store.upsert_document_node(
+        document_id=document_id,
+        engagement_id=engagement_id,
+        filename=filename,
+        doc_type=doc_type,
+        jurisdiction=jurisdiction,
+        document_status=provenance.document_status.value,
+        provenance={**provenance.model_dump(mode="json"), "title": title or filename},
+    )
+    if provenance.canonical_id and provenance.document_status == DocumentStatus.ACTIVE:
+        superseded = await neo4j_store.supersede_previous_versions(
+            document_id, provenance.canonical_id, jurisdiction
+        )
+        if superseded:
+            await document_store.set_lifecycle_status(
+                superseded, DocumentStatus.SUPERSEDED.value
+            )
+            logger.info(
+                "Document %s (%s) supersedes %s",
+                document_id,
+                provenance.canonical_id,
+                ", ".join(superseded),
+            )
 
 
 # ------------------------------------------------------------------
@@ -66,6 +137,7 @@ async def run_ingestion_pipeline(
     control_id: Optional[str] = None,
     content_type: str = "application/octet-stream",
     jurisdiction: Optional[str] = None,
+    source_metadata: Optional[SourceProvenance] = None,
 ) -> dict:
     """Run the full ingestion pipeline for a single document (synchronous).
 
@@ -85,6 +157,10 @@ async def run_ingestion_pipeline(
     job_id = str(uuid.uuid4())
     document_id = str(uuid.uuid4())
     started_at = datetime.now(UTC)
+    # Resolve scope first: dedup, storage key and graph nodes must all use it.
+    engagement_id = resolve_engagement_id(engagement_id, corpus_scope)
+    jurisdiction = normalize_jurisdiction(jurisdiction)
+    provenance = _parse_provenance(source_metadata)
 
     await document_store.create_job({
         "job_id": job_id,
@@ -114,9 +190,6 @@ async def run_ingestion_pipeline(
                 "message": "Document already ingested",
             }
 
-        if corpus_scope in ("global", "GLOBAL"):
-            engagement_id = settings.global_engagement_id
-
         s3_key = f"{engagement_id}/{document_id}/{filename}"
         object_store.upload_file(s3_key, file_data, content_type)
 
@@ -131,12 +204,14 @@ async def run_ingestion_pipeline(
             doc_type=doc_type,
             corpus_scope=corpus_scope,
             confidentiality_level=confidentiality_level,
-            metadata=DocumentMetadata(
-                title=title or filename,
-                tags=tags or [],
+            metadata=_build_metadata(
+                title=title,
+                filename=filename,
+                tags=tags,
                 framework=framework,
                 clause_id=clause_id,
                 control_id=control_id,
+                provenance=provenance,
             ),
             acl=DocumentACL(engagement_ids=[engagement_id]),
             processing_status=ProcessingStatus.PROCESSING,
@@ -221,12 +296,14 @@ async def run_ingestion_pipeline(
 
         await document_store.insert_chunks(mongo_chunks)
         await neo4j_store.upsert_chunks_batch(neo4j_chunks)
-        await neo4j_store.upsert_document_node(
+        await _finalize_document_node(
             document_id=document_id,
             engagement_id=engagement_id,
             filename=filename,
             doc_type=doc_type,
-            jurisdiction=(jurisdiction or "").strip().upper() or None,
+            jurisdiction=jurisdiction,
+            title=title,
+            provenance=provenance,
         )
 
         await document_store.update_document_status(document_id, ProcessingStatus.COMPLETED)
@@ -279,11 +356,13 @@ async def process_handler(payload: dict[str, Any]) -> None:
     """
     job_id = payload["job_id"]
     document_id = payload["document_id"]
-    engagement_id = payload["engagement_id"]
+    corpus_scope = payload.get("corpus_scope", "engagement")
+    # Enforce the scope invariant here too: a global payload with a client
+    # engagement id must still land in the global corpus.
+    engagement_id = resolve_engagement_id(payload["engagement_id"], corpus_scope)
     s3_key = payload["s3_key"]
     filename = payload["filename"]
     doc_type = payload.get("doc_type", "other")
-    corpus_scope = payload.get("corpus_scope", "engagement")
     confidentiality_level = payload.get("confidentiality_level", "internal")
     content_type = payload.get("content_type", "application/octet-stream")
     title = payload.get("title")
@@ -292,7 +371,9 @@ async def process_handler(payload: dict[str, Any]) -> None:
     clause_id = payload.get("clause_id")
     control_id = payload.get("control_id")
     source_system = payload.get("source_system", "upload")
-    jurisdiction = (payload.get("jurisdiction") or "").strip().upper() or None
+    jurisdiction = normalize_jurisdiction(payload.get("jurisdiction"))
+    provenance = _parse_provenance(payload.get("source_metadata"))
+    skip_extraction = bool(payload.get("skip_extraction", False))
 
     logger.info("Stage 1 (process): job=%s, doc=%s, file=%s", job_id, document_id, filename)
 
@@ -328,12 +409,14 @@ async def process_handler(payload: dict[str, Any]) -> None:
         doc_type=doc_type,
         corpus_scope=corpus_scope,
         confidentiality_level=confidentiality_level,
-        metadata=DocumentMetadata(
-            title=title or filename,
+        metadata=_build_metadata(
+            title=title,
+            filename=filename,
             tags=tags,
             framework=framework,
             clause_id=clause_id,
             control_id=control_id,
+            provenance=provenance,
         ),
         acl=DocumentACL(engagement_ids=[engagement_id]),
         processing_status=ProcessingStatus.PROCESSING,
@@ -417,12 +500,14 @@ async def process_handler(payload: dict[str, Any]) -> None:
 
     await document_store.insert_chunks(mongo_chunks)
     await neo4j_store.upsert_chunks_batch(neo4j_chunks)
-    await neo4j_store.upsert_document_node(
+    await _finalize_document_node(
         document_id=document_id,
         engagement_id=engagement_id,
         filename=filename,
         doc_type=doc_type,
-        jurisdiction=(jurisdiction or "").strip().upper() or None,
+        jurisdiction=jurisdiction,
+        title=title,
+        provenance=provenance,
     )
 
     await document_store.update_job(
@@ -433,13 +518,14 @@ async def process_handler(payload: dict[str, Any]) -> None:
         "Stage 1 done: job=%s, chunks=%d", job_id, len(neo4j_chunks)
     )
 
-    # Publish to Stage 2 (entity extraction) if enabled
-    if settings.entity_extraction_enabled:
+    # Publish to Stage 2 (entity extraction) if enabled for this document
+    if settings.entity_extraction_enabled and not skip_extraction:
         await task_broker.publish(QUEUE_EXTRACT, {
             "job_id": job_id,
             "document_id": document_id,
             "engagement_id": engagement_id,
             "confidentiality_level": confidentiality_level,
+            "jurisdiction": jurisdiction,
             "chunks": chunk_infos,
         })
     else:
@@ -468,6 +554,7 @@ async def extract_handler(payload: dict[str, Any]) -> None:
     document_id = payload["document_id"]
     engagement_id = payload["engagement_id"]
     confidentiality_level = payload.get("confidentiality_level", "internal")
+    jurisdiction = normalize_jurisdiction(payload.get("jurisdiction"))
     chunks = payload["chunks"]
 
     logger.info(
@@ -524,6 +611,7 @@ async def extract_handler(payload: dict[str, Any]) -> None:
                 "name": ent["name"],
                 "type": ent["type"],
                 "engagement_id": ent["engagement_id"],
+                "jurisdiction": jurisdiction,
                 "description": ent["description"],
                 "source_chunk_ids": ent["source_chunk_ids"],
                 "source_document_ids": ent["source_document_ids"],
@@ -602,21 +690,12 @@ async def postprocess_handler(payload: dict[str, Any]) -> None:
         ]
         embeddings = await embed_texts(texts)
 
-        # Update entity nodes with embeddings
-        for ent, embedding in zip(entity_data, embeddings):
-            await neo4j_store.upsert_entity({
-                "entity_id": ent["entity_id"],
-                "name": ent["name"],
-                "type": "",  # won't overwrite existing since MERGE uses id
-                "engagement_id": engagement_id,
-                "description": ent.get("description", ""),
-                "source_chunk_ids": [],
-                "source_document_ids": [],
-                "extraction_model": "",
-                "schema_version": "1.0",
-                "confidentiality_level": "internal",
-                "embedding": embedding,
-            })
+        # Set only the embedding. A full upsert here used to overwrite each
+        # entity's type, provenance and confidentiality with blanks.
+        await neo4j_store.set_entity_embeddings([
+            {"entity_id": ent["entity_id"], "embedding": embedding}
+            for ent, embedding in zip(entity_data, embeddings)
+        ])
 
         logger.info("Generated embeddings for %d entities", len(entity_data))
 

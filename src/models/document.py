@@ -44,6 +44,36 @@ class SourceSystem(str, Enum):
     SHAREPOINT = "sharepoint"
     CONFLUENCE = "confluence"
     GRC = "grc"
+    # Public legal/regulatory sources harvested by src/sourcing (the specific
+    # source, e.g. peraturan_go_id, is kept in metadata.source_id).
+    SCRAPER = "scraper"
+
+
+class DocumentStatus(str, Enum):
+    """Lifecycle of a sourced legal instrument (SOURCING_STRATEGY §3c)."""
+
+    ACTIVE = "active"          # In force; the default for every document
+    SUPERSEDED = "superseded"  # A newer version with the same canonical_id was ingested
+    REPEALED = "repealed"      # Revoked upstream (e.g. "dicabut")
+    PENDING = "pending"        # Not yet in force
+
+
+class SourceProvenance(BaseModel):
+    """Licensing and identity fields every sourced document carries.
+
+    Travels in the ingestion payload as ``source_metadata`` and is flattened
+    into DocumentMetadata, the Neo4j Document node and citations.
+    """
+
+    source_id: Optional[str] = None       # descriptor id, e.g. "peraturan_go_id"
+    source_url: Optional[str] = None      # authoritative URL (citation link target)
+    canonical_id: Optional[str] = None    # stable upstream identity, e.g. "id:uu:27:2022"
+    license: Optional[str] = None         # e.g. "id-public-record", "CC-BY-4.0"
+    attribution: str = ""                 # verbatim attribution the licence requires
+    is_official: Optional[bool] = None    # False for unofficial consolidations
+    retrieved_at: Optional[datetime] = None
+    language: Optional[str] = None        # "id", "en", "ms", "bilingual"
+    document_status: DocumentStatus = DocumentStatus.ACTIVE
 
 
 class DocumentMetadata(BaseModel):
@@ -59,6 +89,16 @@ class DocumentMetadata(BaseModel):
     process: Optional[str] = None
     system: Optional[str] = None
     custom_fields: dict = Field(default_factory=dict)
+    # Provenance (empty for uploads; set for sourced legal documents)
+    source_id: Optional[str] = None
+    source_url: Optional[str] = None
+    canonical_id: Optional[str] = None
+    license: Optional[str] = None
+    attribution: str = ""
+    is_official: Optional[bool] = None
+    retrieved_at: Optional[datetime] = None
+    language: Optional[str] = None
+    document_status: DocumentStatus = DocumentStatus.ACTIVE
 
 
 class DocumentACL(BaseModel):

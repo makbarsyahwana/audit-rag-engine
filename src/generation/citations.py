@@ -47,6 +47,7 @@ def extract_citations(
                 engagement_id=chunk.engagement_id,
                 document_id=chunk.document_id,
                 document_name=chunk.document_name,
+                source_url=chunk.source_url,
                 excerpt=chunk.content[:300],
                 page_number=chunk.page_number,
                 score=chunk.score,

@@ -42,9 +42,34 @@ def _chunk_scope_where(
 ) -> tuple[str, dict[str, Any], bool]:
     """Build chunk scope WHERE clause and params.
 
+    Only active chunks are returned: sourced laws that were superseded by a
+    newer version, or repealed upstream, drop out of default retrieval.
+
     Returns (where_clause, params, needs_document_match).
     *needs_document_match* is True when the caller must OPTIONAL/MATCH Document before WHERE.
     """
+    where, params, needs_doc = _engagement_scope_clause(
+        engagement_id,
+        include_global=include_global,
+        global_document_ids=global_document_ids,
+        jurisdictions=jurisdictions,
+        chunk_alias=chunk_alias,
+        doc_alias=doc_alias,
+    )
+    active = f"coalesce({chunk_alias}.document_status, 'active') = 'active'"
+    return f"{where} AND {active}", params, needs_doc
+
+
+def _engagement_scope_clause(
+    engagement_id: str,
+    *,
+    include_global: bool,
+    global_document_ids: Optional[list[str]],
+    jurisdictions: Optional[list[str]],
+    chunk_alias: str,
+    doc_alias: str,
+) -> tuple[str, dict[str, Any], bool]:
+    """Engagement / global / jurisdiction part of the chunk scope."""
     params: dict[str, Any] = {}
     gid = settings.global_engagement_id
     doc_ids = [d for d in (global_document_ids or []) if d]

@@ -82,6 +82,15 @@ class DocumentStore:
         update = {"$set": {"processing_status": status, **extra_fields}}
         await self.db["documents"].update_one({"_id": document_id}, update)
 
+    async def set_lifecycle_status(self, document_ids: list[str], status: str) -> None:
+        """Set metadata.document_status (active/superseded/repealed) on documents."""
+        if not document_ids:
+            return
+        await self.db["documents"].update_many(
+            {"_id": {"$in": document_ids}},
+            {"$set": {"metadata.document_status": status}},
+        )
+
     async def delete_document(self, document_id: str) -> None:
         """Delete a document and its chunks."""
         await self.db["chunks"].delete_many({"document_id": document_id})

@@ -71,6 +71,7 @@ def _parse_chunk_records(records: list[dict]) -> list[RetrievedChunk]:
             engagement_id=chunk_node.get("engagement_id", "") or "",
             document_id=chunk_node.get("document_id", ""),
             document_name=doc_node.get("filename", "") if doc_node else "",
+            source_url=(doc_node or {}).get("source_url"),
             page_number=chunk_node.get("page_number"),
             section=chunk_node.get("section"),
             doc_type=chunk_node.get("doc_type", ""),

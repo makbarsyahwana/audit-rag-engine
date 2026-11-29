@@ -111,6 +111,8 @@ class RetrievedChunk(CamelCaseModel):
     engagement_id: str = ""
     document_id: str = ""
     document_name: str = ""
+    # Authoritative URL for sourced legal documents (None for uploads)
+    source_url: Optional[str] = None
     page_number: Optional[int] = None
     section: Optional[str] = None
     doc_type: str = ""
@@ -148,6 +150,7 @@ class Citation(CamelCaseModel):
     engagement_id: str = ""
     document_id: str = ""
     document_name: str = ""
+    source_url: Optional[str] = None
     excerpt: str = ""
     page_number: Optional[int] = None
     score: float = 0.0
