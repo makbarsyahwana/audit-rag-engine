@@ -11,6 +11,8 @@ from src.models.document import IngestResponse, JobStatusResponse, ProcessingSta
 from src.security.file_validator import validate_file
 from src.security.service_auth import parse_identity, verify_engagement_access
 from src.stores.document_store import document_store
+from src.stores.neo4j_store import neo4j_store
+from src.stores.object_store import object_store
 
 _CHUNK = 64 * 1024  # 64 KiB read chunks
 
@@ -241,3 +243,29 @@ async def queue_stats():
     """Get RabbitMQ queue statistics for monitoring."""
     stats = await task_broker.get_queue_stats()
     return {"queues": stats}
+
+
+@router.delete("/document/{document_id}")
+async def delete_document(document_id: str, req: Request):
+    """Remove a document everywhere it is stored: Neo4j, MongoDB and S3.
+
+    Without this, deleting a document in the API left its chunks searchable
+    and citable. The caller must have access to the document's engagement.
+    """
+    identity = parse_identity(req)
+    doc = await document_store.get_document(document_id)
+    if not doc:
+        raise HTTPException(status_code=404, detail=f"Document {document_id} not found")
+    verify_engagement_access(identity, doc["engagement_id"])
+
+    await neo4j_store.delete_document_data(document_id)
+    source_path = doc.get("source_path")
+    if source_path:
+        try:
+            object_store.delete_file(source_path)
+        except Exception as exc:  # the object may already be gone
+            logger.warning("Could not delete %s from object storage: %s", source_path, exc)
+    await document_store.delete_document(document_id)
+
+    logger.info("Deleted document %s (engagement %s)", document_id, doc["engagement_id"])
+    return {"deleted": True, "document_id": document_id}

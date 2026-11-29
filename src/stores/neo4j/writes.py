@@ -246,9 +246,15 @@ async def create_entity_chunk_links(
 
 
 async def delete_document_data(driver: AsyncDriver, document_id: str) -> None:
-    """Delete all nodes and relationships for a document."""
+    """Delete all nodes and relationships for a document.
+
+    Entities are removed only when no other document's chunks mention them;
+    after dedup an entity can be shared across documents.
+    """
     queries = [
-        "MATCH (e:Entity)-[:MENTIONED_IN]->(c:Chunk {document_id: $doc_id}) DETACH DELETE e",
+        "MATCH (e:Entity)-[:MENTIONED_IN]->(:Chunk {document_id: $doc_id}) "
+        "WHERE NOT EXISTS { MATCH (e)-[:MENTIONED_IN]->(o:Chunk) WHERE o.document_id <> $doc_id } "
+        "DETACH DELETE e",
         "MATCH (c:Chunk {document_id: $doc_id}) DETACH DELETE c",
         "MATCH (d:Document {id: $doc_id}) DETACH DELETE d",
     ]

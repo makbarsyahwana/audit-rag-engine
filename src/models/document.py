@@ -17,6 +17,13 @@ class DocType(str, Enum):
     STANDARD = "standard"
     REGULATION = "regulation"
     SOP = "sop"
+    # Legal / compliance mode types (mirror the API's DocType enum)
+    CONTRACT = "contract"
+    BRIEF = "brief"
+    PRECEDENT = "precedent"
+    PLEADING = "pleading"
+    OBLIGATION = "obligation"
+    GUIDANCE = "guidance"
     OTHER = "other"
 
 
