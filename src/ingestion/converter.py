@@ -113,6 +113,25 @@ def create_converter(
     return converter
 
 
+# Docling has no reader for plain text or JSON, only Markdown, so uploads
+# the UI and the file validator accept (.txt, .json) failed conversion with
+# "File format not allowed". They are handed to Docling as Markdown; the
+# stored original is unchanged.
+_PLAIN_TEXT_SUFFIXES = {".txt", ".text", ".log"}
+_FENCED_SUFFIXES = {".json": "json"}
+
+
+def docling_input(file_data: bytes, filename: str) -> tuple[bytes, str]:
+    """Bytes and file suffix to give Docling for this upload."""
+    suffix = Path(filename).suffix.lower()
+    if suffix in _PLAIN_TEXT_SUFFIXES:
+        return file_data, ".md"
+    if suffix in _FENCED_SUFFIXES:
+        text = file_data.decode("utf-8", errors="replace")
+        return f"```{_FENCED_SUFFIXES[suffix]}\n{text}\n```\n".encode(), ".md"
+    return file_data, Path(filename).suffix
+
+
 def convert_document(
     source: Union[str, Path],
     converter: Optional[DocumentConverter] = None,

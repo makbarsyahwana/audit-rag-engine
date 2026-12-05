@@ -84,6 +84,8 @@ _COMMON_LIMITATIONS = [
 
 
 def _provider_label(provider: str, base_url: Optional[str]) -> str:
+    if provider == "claude_code":
+        return "claude-code (local sign-in)"
     if base_url and "openrouter.ai" in base_url:
         return "openrouter"
     return provider
@@ -104,6 +106,7 @@ def register_default_models() -> None:
             provider=_provider_label(cfg["provider"], cfg["base_url"]),
             model_name=cfg["model"],
             purpose=f"{tier} tier: {purpose}",
+            context_window=1_000_000 if cfg["model"].startswith("claude-") else 0,
             max_output_tokens=settings.llm_max_tokens,
             temperature=settings.llm_temperature,
             capabilities=capabilities,

@@ -14,13 +14,12 @@ import logging
 import tempfile
 import uuid
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any, Optional
 
 from src.config import settings
 from src.graph.extractor import extract_entities_and_relationships
 from src.ingestion.chunker import chunk_document
-from src.ingestion.converter import convert_document, create_converter, needs_ocr
+from src.ingestion.converter import convert_document, create_converter, docling_input, needs_ocr
 from src.ingestion.embedder import embed_texts
 from src.ingestion.scope import normalize_jurisdiction, resolve_engagement_id
 from src.ingestion.task_broker import QUEUE_EXTRACT, QUEUE_POSTPROCESS, QUEUE_PROCESS, task_broker
@@ -220,9 +219,9 @@ async def run_ingestion_pipeline(
         )
         await document_store.insert_document(doc_record.model_dump(by_alias=True))
 
-        suffix = Path(filename).suffix
+        docling_data, suffix = docling_input(file_data, filename)
         with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tmp:
-            tmp.write(file_data)
+            tmp.write(docling_data)
             tmp.flush()
             docling_doc = await asyncio.to_thread(
                 convert_document,
@@ -441,13 +440,13 @@ async def process_handler(payload: dict[str, Any]) -> None:
     await document_store.delete_chunks(document_id)
 
     # Convert document via Docling
-    suffix = Path(filename).suffix
+    docling_data, suffix = docling_input(file_data, filename)
     # Docling conversion and chunking are CPU-bound and can take minutes on a
     # long statute. Run them off the event loop: blocking it stopped RabbitMQ
     # heartbeats, the broker dropped the connection mid-job and the process
     # consumer died, stranding every queued document.
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tmp:
-        tmp.write(file_data)
+        tmp.write(docling_data)
         tmp.flush()
         docling_doc = await asyncio.to_thread(
             convert_document,
