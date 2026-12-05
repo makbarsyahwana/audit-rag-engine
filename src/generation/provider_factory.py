@@ -168,6 +168,8 @@ def _build_openai_compatible_embeddings(
         # accepts; OpenRouter answers "Tokenized input is not supported".
         # Chunks are capped at 512 tokens, so no client-side splitting is needed.
         "check_embedding_ctx_length": False,
+        "chunk_size": settings.embedding_batch_size,
+        "max_retries": settings.embedding_max_retries,
     }
     if base_url:
         kwargs["openai_api_base"] = base_url

@@ -86,6 +86,9 @@ class TestProviderFactory:
         assert call_kwargs["dimensions"] == 1536
         # Raw strings, not tiktoken ids: OpenRouter rejects tokenized input.
         assert call_kwargs["check_embedding_ctx_length"] is False
+        # Batched requests with retries: one 550-text request hit a 429.
+        assert call_kwargs["chunk_size"] == 64
+        assert call_kwargs["max_retries"] == 6
 
     @patch("src.generation.provider_factory.OpenAIEmbeddings")
     def test_embeddings_with_base_url(self, mock_cls):

@@ -35,6 +35,12 @@ class Settings(BaseSettings):
     # Embeddings
     embedding_model: str = "text-embedding-3-small"
     embedding_dimensions: int = 1536
+    # Texts per embeddings request, and retries (with the client's exponential
+    # backoff) on 429/5xx. One request for a 550-chunk statute hit the
+    # upstream provider's rate limit; every failed attempt then repeated the
+    # whole multi-minute conversion.
+    embedding_batch_size: int = 64
+    embedding_max_retries: int = 6
 
     # OCR languages for scanned PDFs (EasyOCR codes, comma-separated)
     ocr_languages: str = "en,id"
