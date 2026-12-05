@@ -58,40 +58,66 @@ class ModelRegistry:
 model_registry = ModelRegistry()
 
 
+_TIER_PURPOSE = {
+    "small": ("classification, query routing, RLM leaf calls", [
+        "query classification and routing",
+        "follow-up rewriting",
+        "conversation summaries",
+    ]),
+    "mid": ("planning, critique, entity extraction, RLM controller", [
+        "agentic planning and critique",
+        "entity/relationship extraction",
+        "faithfulness judging",
+    ]),
+    "frontier": ("final answers and synthesis", [
+        "audit Q&A with citations",
+        "workpaper narrative drafting",
+        "finding drafting",
+    ]),
+}
+
+_COMMON_LIMITATIONS = [
+    "Cannot access real-time data",
+    "May hallucinate if context is insufficient",
+    "Audit conclusions require human review",
+]
+
+
+def _provider_label(provider: str, base_url: Optional[str]) -> str:
+    if base_url and "openrouter.ai" in base_url:
+        return "openrouter"
+    return provider
+
+
 def register_default_models() -> None:
-    """Register model cards for the default models configured in settings."""
-    model_registry.register(ModelCard(
-        model_id="llm-primary",
-        provider="openai",
-        model_name=settings.llm_model,
-        purpose="generation",
-        context_window=128000,
-        max_output_tokens=16384,
-        temperature=settings.llm_temperature,
-        cost_per_1k_input=0.00015,
-        cost_per_1k_output=0.0006,
-        capabilities=[
-            "audit Q&A with citations",
-            "workpaper narrative drafting",
-            "finding drafting",
-            "entity/relationship extraction",
-            "faithfulness judging",
-        ],
-        limitations=[
-            "Cannot access real-time data",
-            "May hallucinate if context is insufficient",
-            "Audit conclusions require human review",
-        ],
-        ethical_notes=(
-            "All generated content is grounded in retrieved evidence. "
-            "Confidence scoring and abstention mechanisms reduce hallucination risk. "
-            "Human-in-the-loop is required for formal audit deliverables."
-        ),
-    ))
+    """Register a card per configured model tier plus the embedder.
+
+    Cards describe what is actually configured (tier model, provider and
+    completion cap), not a hard-coded default.
+    """
+    from src.generation.llm import resolve_tier_config
+
+    for tier, (purpose, capabilities) in _TIER_PURPOSE.items():
+        cfg = resolve_tier_config(tier)  # type: ignore[arg-type]
+        model_registry.register(ModelCard(
+            model_id=f"llm-{tier}",
+            provider=_provider_label(cfg["provider"], cfg["base_url"]),
+            model_name=cfg["model"],
+            purpose=f"{tier} tier: {purpose}",
+            max_output_tokens=settings.llm_max_tokens,
+            temperature=settings.llm_temperature,
+            capabilities=capabilities,
+            limitations=_COMMON_LIMITATIONS,
+            ethical_notes=(
+                "All generated content is grounded in retrieved evidence. "
+                "Confidence scoring and abstention mechanisms reduce hallucination risk. "
+                "Human-in-the-loop is required for formal audit deliverables."
+            ),
+        ))
 
     model_registry.register(ModelCard(
         model_id="embedding-primary",
-        provider="openai",
+        provider=_provider_label(settings.embedding_provider, settings.embedding_base_url),
         model_name=settings.embedding_model,
         purpose="embedding",
         context_window=8191,
@@ -101,7 +127,7 @@ def register_default_models() -> None:
             "query embedding for vector search",
         ],
         limitations=[
-            "Fixed dimension output",
-            "English-optimized",
+            f"Fixed {settings.embedding_dimensions}-dimension output; changing it needs a re-index",
+            "Score floor (RETRIEVAL_MIN_VECTOR_SCORE) is calibrated for this model",
         ],
     ))
