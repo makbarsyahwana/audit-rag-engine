@@ -63,17 +63,39 @@ class DocumentStore:
         result = await self.db["documents"].insert_one(doc)
         return str(result.inserted_id)
 
+    async def upsert_document(self, doc: dict[str, Any]) -> None:
+        """Insert or replace a document record (idempotent across job retries)."""
+        await self.db["documents"].replace_one({"_id": doc["_id"]}, doc, upsert=True)
+
+    async def delete_chunks(self, document_id: str) -> int:
+        """Remove a document's chunk records (before re-writing them on retry)."""
+        result = await self.db["chunks"].delete_many({"document_id": document_id})
+        return result.deleted_count
+
     async def get_document(self, document_id: str) -> Optional[dict[str, Any]]:
         """Get a document by its document_id field."""
         return await self.db["documents"].find_one({"_id": document_id})
 
     async def get_document_by_hash(
-        self, content_hash: str, engagement_id: str
+        self,
+        content_hash: str,
+        engagement_id: str,
+        exclude_id: Optional[str] = None,
     ) -> Optional[dict[str, Any]]:
-        """Find a document by content hash within an engagement (dedup)."""
-        return await self.db["documents"].find_one(
-            {"content_hash": content_hash, "engagement_id": engagement_id}
-        )
+        """Find a completed document with this content hash in the engagement.
+
+        Only completed documents count: a failed or half-written earlier
+        attempt must not turn a re-upload (or a retry of the same job, passed
+        as *exclude_id*) into an empty "duplicate".
+        """
+        query: dict[str, Any] = {
+            "content_hash": content_hash,
+            "engagement_id": engagement_id,
+            "processing_status": "completed",
+        }
+        if exclude_id:
+            query["_id"] = {"$ne": exclude_id}
+        return await self.db["documents"].find_one(query)
 
     async def update_document_status(
         self, document_id: str, status: str, **extra_fields: Any
@@ -127,6 +149,12 @@ class DocumentStore:
     async def get_job(self, job_id: str) -> Optional[dict[str, Any]]:
         """Get an ingestion job by job_id."""
         return await self.db["ingestion_jobs"].find_one({"job_id": job_id})
+
+    async def get_job_by_document(self, document_id: str) -> Optional[dict[str, Any]]:
+        """Latest ingestion job for a document."""
+        return await self.db["ingestion_jobs"].find_one(
+            {"document_id": document_id}, sort=[("started_at", -1)]
+        )
 
     async def update_job(self, job_id: str, **fields: Any) -> None:
         """Update fields on an ingestion job."""

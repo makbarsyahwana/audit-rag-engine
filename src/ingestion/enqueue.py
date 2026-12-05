@@ -58,6 +58,10 @@ async def enqueue_document(
     await document_store.create_job({
         "job_id": job_id,
         "document_id": document_id,
+        # Kept on the job so a document whose processing never wrote its
+        # record can still be found and deleted (original included).
+        "engagement_id": engagement_id,
+        "s3_key": s3_key,
         "filename": filename,
         "status": ProcessingStatus.PENDING,
         "started_at": datetime.now(UTC),

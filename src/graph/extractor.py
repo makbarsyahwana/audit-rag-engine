@@ -8,6 +8,7 @@ from typing import Optional
 from langchain_openai import ChatOpenAI
 
 from src.config import settings
+from src.generation.llm import get_llm_client_by_tier
 from src.graph.schema import GRAPH_SCHEMA_DESCRIPTION
 from src.models.entity import (
     EntityRecord,
@@ -54,14 +55,15 @@ _llm_client: Optional[ChatOpenAI] = None
 
 
 def _get_llm() -> ChatOpenAI:
-    """Get or create the LLM client for extraction."""
+    """Chat client for extraction, on the configured tier's provider.
+
+    Previously a bare ChatOpenAI against api.openai.com: with the default
+    OpenRouter-only setup every call failed with a 401, the error was logged
+    per chunk and every document ended up with zero entities.
+    """
     global _llm_client
     if _llm_client is None:
-        _llm_client = ChatOpenAI(
-            model=settings.llm_model,
-            temperature=0.0,
-            openai_api_key=settings.openai_api_key,
-        )
+        _llm_client = get_llm_client_by_tier(settings.extraction_model_tier, temperature=0.0)
     return _llm_client
 
 

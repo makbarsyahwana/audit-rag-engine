@@ -1,11 +1,16 @@
 """Unit tests for the standalone ingestion worker process."""
 
 import signal
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from src.ingestion.stages import extract_handler, postprocess_handler, process_handler
+from src.ingestion.stages import (
+    extract_handler,
+    mark_job_dead_lettered,
+    postprocess_handler,
+    process_handler,
+)
 from src.ingestion.task_broker import QUEUE_EXTRACT, QUEUE_POSTPROCESS, QUEUE_PROCESS
 from src.worker import _handle_signal, _shutdown_event, run_worker
 
@@ -37,6 +42,7 @@ def test_handle_signal_sets_shutdown_event():
 @pytest.mark.asyncio
 async def test_run_worker_starts_consumers_and_shuts_down():
     consume_mock = AsyncMock()
+    s3_connect = MagicMock()
 
     async def fake_wait():
         _shutdown_event.set()
@@ -45,6 +51,7 @@ async def test_run_worker_starts_consumers_and_shuts_down():
         patch("src.worker.neo4j_store.connect", new_callable=AsyncMock),
         patch("src.worker.neo4j_store.ensure_indexes", new_callable=AsyncMock),
         patch("src.worker.document_store.connect", new_callable=AsyncMock),
+        patch("src.worker.object_store.connect", s3_connect),
         patch("src.worker.task_broker.connect", new_callable=AsyncMock),
         patch("src.worker.task_broker.consume", consume_mock),
         patch("src.worker.task_broker.close", new_callable=AsyncMock),
@@ -59,3 +66,8 @@ async def test_run_worker_starts_consumers_and_shuts_down():
     handlers = {call.args[1] for call in consume_mock.call_args_list}
     assert queues == {QUEUE_PROCESS, QUEUE_EXTRACT, QUEUE_POSTPROCESS}
     assert handlers == {process_handler, extract_handler, postprocess_handler}
+    # Stage 1 downloads originals from S3: the worker must connect the client.
+    s3_connect.assert_called_once()
+    # Exhausted messages must mark the job instead of leaving it "processing".
+    hooks = {call.kwargs.get("on_dead_letter") for call in consume_mock.call_args_list}
+    assert hooks == {mark_job_dead_lettered}

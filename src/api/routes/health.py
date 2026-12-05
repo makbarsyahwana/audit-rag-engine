@@ -1,9 +1,14 @@
+import asyncio
+
 from fastapi import APIRouter
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from src.security.circuit_breaker import llm_circuit_breaker
 from src.security.kill_switch import KillSwitchLevel, kill_switch
 from src.security.prompt_integrity import prompt_integrity
+from src.stores.document_store import document_store
+from src.stores.neo4j import neo4j_store
 
 router = APIRouter()
 
@@ -18,6 +23,33 @@ async def health_check():
         "circuit_breaker": llm_circuit_breaker.state.value,
         "prompt_integrity": prompt_integrity.get_fingerprints(),
     }
+
+
+READY_TIMEOUT_S = 3.0
+
+
+async def _check(name: str, probe) -> tuple[str, str]:
+    try:
+        await asyncio.wait_for(probe(), timeout=READY_TIMEOUT_S)
+        return name, "up"
+    except Exception as exc:  # report the failing dependency, never raise
+        return name, f"down: {type(exc).__name__}"
+
+
+@router.get("/health/ready")
+async def readiness_check():
+    """Readiness: the stores every query depends on answer within 3 s."""
+    results = dict(
+        await asyncio.gather(
+            _check("neo4j", lambda: neo4j_store.driver.verify_connectivity()),
+            _check("mongodb", lambda: document_store.db.command("ping")),
+        )
+    )
+    ready = all(v == "up" for v in results.values())
+    return JSONResponse(
+        status_code=200 if ready else 503,
+        content={"status": "ready" if ready else "not_ready", "checks": results},
+    )
 
 
 class KillSwitchRequest(BaseModel):

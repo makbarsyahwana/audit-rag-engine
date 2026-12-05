@@ -11,16 +11,19 @@ from typing import Optional
 
 from fastapi import HTTPException, Request, status
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 
 from src.config import settings
 
 logger = logging.getLogger(__name__)
 
-# Paths that bypass authentication
+# Paths that bypass authentication. Prometheus scrapes /metrics without a
+# token; every other /ops route (alerts, model cards, golden sets) needs one.
+METRICS_PATHS = frozenset({"/metrics", "/ops/metrics"})
 PUBLIC_PATHS = frozenset({
     "/health",
     "/health/",
+    "/health/ready",
     "/docs",
     "/docs/",
     "/openapi.json",
@@ -86,6 +89,16 @@ def verify_engagement_access(identity: RequestIdentity, engagement_id: str) -> N
         )
 
 
+def _unauthorized(detail: str) -> JSONResponse:
+    # Middleware runs outside FastAPI's exception handlers: a raised
+    # HTTPException here would surface as a 500, so answer directly.
+    return JSONResponse(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        content={"detail": detail},
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
 class ServiceAuthMiddleware(BaseHTTPMiddleware):
     """Middleware that validates the service auth token on every request.
 
@@ -109,7 +122,7 @@ class ServiceAuthMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         # Allow metrics scraping
-        if path.startswith("/ops/") or path == "/metrics":
+        if path in METRICS_PATHS:
             request.state.service_authenticated = True
             return await call_next(request)
 
@@ -124,20 +137,12 @@ class ServiceAuthMiddleware(BaseHTTPMiddleware):
         auth_header = request.headers.get("authorization", "")
         if not auth_header.startswith("Bearer "):
             logger.warning("Missing or invalid Authorization header from %s", request.client)
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Missing service authentication token",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
+            return _unauthorized("Missing service authentication token")
 
         provided_token = auth_header[7:]  # Strip "Bearer "
         if not _constant_time_compare(provided_token, token):
             logger.warning("Invalid service token from %s", request.client)
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid service authentication token",
-                headers={"WWW-Authenticate": "Bearer"},
-            )
+            return _unauthorized("Invalid service authentication token")
 
         request.state.service_authenticated = True
         return await call_next(request)

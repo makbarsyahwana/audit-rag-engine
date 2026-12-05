@@ -55,6 +55,8 @@ def mocks():
         ds.update_job = AsyncMock()
         ds.get_document_by_hash = AsyncMock(return_value=None)
         ds.insert_document = AsyncMock()
+        ds.upsert_document = AsyncMock()
+        ds.delete_chunks = AsyncMock(return_value=0)
         ds.insert_chunks = AsyncMock()
         ds.update_document_status = AsyncMock()
         ds.set_lifecycle_status = AsyncMock()
@@ -81,7 +83,7 @@ async def test_global_payload_lands_in_global_corpus(mocks):
 
     mocks["document_store"].get_document_by_hash.assert_awaited_once()
     assert mocks["document_store"].get_document_by_hash.await_args.args[1] == GID
-    inserted = mocks["document_store"].insert_document.await_args.args[0]
+    inserted = mocks["document_store"].upsert_document.await_args.args[0]
     assert inserted["engagement_id"] == GID
     assert inserted["acl"]["engagement_ids"] == [GID]
     node_kwargs = mocks["neo4j_store"].upsert_document_node.await_args.kwargs
@@ -91,7 +93,7 @@ async def test_global_payload_lands_in_global_corpus(mocks):
 
 async def test_engagement_payload_keeps_its_engagement(mocks):
     await stages.process_handler(_payload())
-    inserted = mocks["document_store"].insert_document.await_args.args[0]
+    inserted = mocks["document_store"].upsert_document.await_args.args[0]
     assert inserted["engagement_id"] == "eng-client"
 
 
@@ -130,7 +132,7 @@ async def test_provenance_is_stored_and_old_versions_superseded(mocks):
         )
     )
 
-    inserted = mocks["document_store"].insert_document.await_args.args[0]
+    inserted = mocks["document_store"].upsert_document.await_args.args[0]
     assert inserted["source_system"] == "scraper"
     assert inserted["metadata"]["canonical_id"] == "id:uu:27:2022"
     assert inserted["metadata"]["document_status"] == "active"
@@ -201,3 +203,24 @@ async def test_postprocess_sets_only_embeddings(mocks, monkeypatch):
         [{"entity_id": "ent-1", "embedding": [0.5, 0.5]}]
     )
     mocks["neo4j_store"].upsert_entity.assert_not_awaited()
+
+
+async def test_retry_is_not_mistaken_for_a_duplicate_of_itself(mocks):
+    """Live bug: attempt 1 wrote the doc record, then embedding failed; the
+    retry found that record by hash and closed the job as an empty duplicate."""
+    await stages.process_handler(_payload())
+
+    ds = mocks["document_store"]
+    assert ds.get_document_by_hash.await_args.kwargs["exclude_id"] == "doc-new"
+    ds.upsert_document.assert_awaited_once()
+    ds.delete_chunks.assert_awaited_once_with("doc-new")
+    job_fields = [c.kwargs for c in ds.update_job.await_args_list]
+    assert not any("Duplicate" in str(f.get("message", "")) for f in job_fields)
+
+
+async def test_chunk_ids_are_stable_across_attempts(mocks):
+    await stages.process_handler(_payload())
+    first = mocks["neo4j_store"].upsert_chunks_batch.await_args.args[0][0]["chunk_id"]
+    await stages.process_handler(_payload())
+    second = mocks["neo4j_store"].upsert_chunks_batch.await_args.args[0][0]["chunk_id"]
+    assert first == second

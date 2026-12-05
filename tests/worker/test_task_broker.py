@@ -56,3 +56,73 @@ async def test_publish_serializes_payload():
         "document_id": "doc-1",
     }
     assert message.headers["x-retry-count"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Retry, backoff and dead-lettering
+# ---------------------------------------------------------------------------
+
+
+class _FakeMessage:
+    def __init__(self, body: bytes, retry_count: int = 0):
+        self.body = body
+        self.headers = {"x-retry-count": retry_count}
+        self.ack = AsyncMock()
+        self.reject = AsyncMock()
+
+
+@pytest.fixture
+def broker(monkeypatch):
+    monkeypatch.setattr("src.ingestion.task_broker.RETRY_BACKOFF_BASE_S", 0)
+    b = TaskBroker()
+    b.publish = AsyncMock()
+    return b
+
+
+@pytest.mark.asyncio
+async def test_success_acks(broker):
+    msg = _FakeMessage(b'{"job_id": "j1"}')
+    hook = AsyncMock()
+    await broker._handle_message(QUEUE_PROCESS, msg, AsyncMock(), hook)
+    msg.ack.assert_awaited_once()
+    msg.reject.assert_not_awaited()
+    hook.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_failure_is_republished_with_next_retry_count(broker):
+    msg = _FakeMessage(b'{"job_id": "j1"}', retry_count=1)
+    hook = AsyncMock()
+    await broker._handle_message(QUEUE_PROCESS, msg, AsyncMock(side_effect=RuntimeError("x")), hook)
+    broker.publish.assert_awaited_once_with(QUEUE_PROCESS, {"job_id": "j1"}, retry_count=2)
+    msg.ack.assert_awaited_once()
+    hook.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_exhausted_message_is_dead_lettered_and_hook_called(broker):
+    msg = _FakeMessage(b'{"job_id": "j1"}', retry_count=MAX_RETRIES)
+    hook = AsyncMock()
+    err = RuntimeError("S3 client not initialized")
+    await broker._handle_message(QUEUE_PROCESS, msg, AsyncMock(side_effect=err), hook)
+    broker.publish.assert_not_awaited()
+    msg.reject.assert_awaited_once_with(requeue=False)
+    hook.assert_awaited_once_with(QUEUE_PROCESS, {"job_id": "j1"}, err)
+
+
+@pytest.mark.asyncio
+async def test_invalid_json_goes_straight_to_dead_letter(broker):
+    msg = _FakeMessage(b"not json")
+    hook = AsyncMock()
+    await broker._handle_message(QUEUE_PROCESS, msg, AsyncMock(), hook)
+    broker.publish.assert_not_awaited()
+    msg.reject.assert_awaited_once_with(requeue=False)
+    assert hook.await_args.args[1] is None
+
+
+@pytest.mark.asyncio
+async def test_hook_failure_does_not_stop_the_consumer(broker):
+    msg = _FakeMessage(b'{"job_id": "j1"}', retry_count=MAX_RETRIES)
+    hook = AsyncMock(side_effect=RuntimeError("mongo down"))
+    await broker._handle_message(QUEUE_PROCESS, msg, AsyncMock(side_effect=ValueError()), hook)
+    msg.reject.assert_awaited_once()

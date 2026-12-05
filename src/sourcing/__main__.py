@@ -20,6 +20,7 @@ from src.observability.metrics import render_metrics
 from src.sourcing.scheduler import build_scheduler
 from src.sourcing.state_store import sourcing_state
 from src.stores.document_store import document_store
+from src.stores.object_store import object_store
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
@@ -31,6 +32,7 @@ logger = logging.getLogger("src.sourcing")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await document_store.connect()
+    object_store.connect()  # enqueue_document uploads originals to S3/MinIO
     await task_broker.connect()
     scheduler = build_scheduler()
     scheduler.start()

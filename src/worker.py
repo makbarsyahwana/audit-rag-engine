@@ -12,7 +12,12 @@ import logging
 import signal
 import sys
 
-from src.ingestion.stages import extract_handler, postprocess_handler, process_handler
+from src.ingestion.stages import (
+    extract_handler,
+    mark_job_dead_lettered,
+    postprocess_handler,
+    process_handler,
+)
 from src.ingestion.task_broker import (
     QUEUE_EXTRACT,
     QUEUE_POSTPROCESS,
@@ -21,6 +26,7 @@ from src.ingestion.task_broker import (
 )
 from src.stores.document_store import document_store
 from src.stores.neo4j_store import neo4j_store
+from src.stores.object_store import object_store
 
 logging.basicConfig(
     level=logging.INFO,
@@ -44,24 +50,23 @@ async def run_worker() -> None:
     await neo4j_store.connect()
     await neo4j_store.ensure_indexes()
     await document_store.connect()
+    object_store.connect()  # stage 1 downloads the original from S3/MinIO
     await task_broker.connect()
 
     logger.info("Worker connected to all services")
 
     # Start consumers as concurrent tasks
+    stages = [
+        (QUEUE_PROCESS, process_handler, "process-consumer"),
+        (QUEUE_EXTRACT, extract_handler, "extract-consumer"),
+        (QUEUE_POSTPROCESS, postprocess_handler, "postprocess-consumer"),
+    ]
     tasks = [
         asyncio.create_task(
-            task_broker.consume(QUEUE_PROCESS, process_handler),
-            name="process-consumer",
-        ),
-        asyncio.create_task(
-            task_broker.consume(QUEUE_EXTRACT, extract_handler),
-            name="extract-consumer",
-        ),
-        asyncio.create_task(
-            task_broker.consume(QUEUE_POSTPROCESS, postprocess_handler),
-            name="postprocess-consumer",
-        ),
+            task_broker.consume(queue, handler, on_dead_letter=mark_job_dead_lettered),
+            name=name,
+        )
+        for queue, handler, name in stages
     ]
 
     logger.info(

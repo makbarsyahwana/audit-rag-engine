@@ -12,46 +12,45 @@ logger = logging.getLogger(__name__)
 
 ModelTier = Literal["small", "mid", "frontier"]
 
-_llm_client: Optional[ChatOpenAI] = None
+_llm_clients: dict[tuple[str, str, float], ChatOpenAI] = {}
 
 
 def get_llm_client(
     model: Optional[str] = None,
     temperature: Optional[float] = None,
+    tier: "ModelTier" = "frontier",
 ) -> ChatOpenAI:
-    """Get or create the LLM client (singleton for default params).
+    """Get a cached chat client on the given tier's provider.
+
+    *model* overrides only the model name; provider, base URL and API key
+    always come from the tier configuration. (This used to build a bare
+    ChatOpenAI against api.openai.com with OPENAI_API_KEY, so with the
+    default OpenRouter setup every /generate call failed with a 401.)
 
     Args:
-        model: Override LLM model name.
+        model: Override the tier's model name.
         temperature: Override temperature.
-
-    Returns:
-        ChatOpenAI instance.
+        tier: Tier whose provider settings to use (default: frontier, the
+            tier for final answers).
     """
-    global _llm_client
-
-    _model = model or settings.llm_model
+    cfg = resolve_tier_config(tier)
+    _model = model or cfg["model"]
     _temperature = temperature if temperature is not None else settings.llm_temperature
-
-    # Return cached client if params match defaults
-    if (
-        _llm_client is not None
-        and _model == settings.llm_model
-        and _temperature == settings.llm_temperature
-    ):
-        return _llm_client
-
-    client = ChatOpenAI(
-        model=_model,
-        temperature=_temperature,
-        openai_api_key=settings.openai_api_key,
-    )
-
-    # Cache only default clients
-    if _model == settings.llm_model and _temperature == settings.llm_temperature:
-        _llm_client = client
-
-    logger.info("LLM client created (model=%s, temperature=%.2f)", _model, _temperature)
+    key = (tier, _model, _temperature)
+    client = _llm_clients.get(key)
+    if client is None:
+        client = build_chat_model(
+            provider=cfg["provider"],
+            model=_model,
+            base_url=cfg["base_url"],
+            api_key=cfg["api_key"],
+            temperature=_temperature,
+        )
+        _llm_clients[key] = client
+        logger.info(
+            "LLM client created (tier=%s, model=%s, temperature=%.2f)",
+            tier, _model, _temperature,
+        )
     return client
 
 
@@ -146,6 +145,7 @@ async def invoke_llm(
     messages: list[dict[str, str]],
     model: Optional[str] = None,
     temperature: Optional[float] = None,
+    tier: ModelTier = "frontier",
 ) -> str:
     """Invoke the LLM with a list of messages and return the response content.
 
@@ -153,11 +153,12 @@ async def invoke_llm(
         messages: List of message dicts with "role" and "content" keys.
         model: Override LLM model.
         temperature: Override temperature.
+        tier: Provider tier (default frontier).
 
     Returns:
         The LLM response content string.
     """
-    client = get_llm_client(model=model, temperature=temperature)
+    client = get_llm_client(model=model, temperature=temperature, tier=tier)
     response = await client.ainvoke(messages)
     return response.content
 
@@ -166,6 +167,7 @@ async def invoke_llm_with_usage(
     messages: list[dict[str, str]],
     model: Optional[str] = None,
     temperature: Optional[float] = None,
+    tier: ModelTier = "frontier",
 ) -> tuple[str, int, int]:
     """Invoke the LLM and return content plus prompt/completion token counts.
 
@@ -175,7 +177,7 @@ async def invoke_llm_with_usage(
     Returns:
         Tuple of (content, prompt_tokens, completion_tokens).
     """
-    client = get_llm_client(model=model, temperature=temperature)
+    client = get_llm_client(model=model, temperature=temperature, tier=tier)
     response = await client.ainvoke(messages)
     usage = getattr(response, "usage_metadata", None) or {}
     prompt_tokens = int(usage.get("input_tokens", 0) or 0)

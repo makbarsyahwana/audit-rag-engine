@@ -84,6 +84,8 @@ class TestProviderFactory:
         mock_cls.assert_called_once()
         call_kwargs = mock_cls.call_args.kwargs or mock_cls.call_args[1]
         assert call_kwargs["dimensions"] == 1536
+        # Raw strings, not tiktoken ids: OpenRouter rejects tokenized input.
+        assert call_kwargs["check_embedding_ctx_length"] is False
 
     @patch("src.generation.provider_factory.OpenAIEmbeddings")
     def test_embeddings_with_base_url(self, mock_cls):
@@ -437,3 +439,75 @@ class TestSynthesisModelResolution:
 
         synthesis_model = mock_settings.rlm_synthesis_model or mock_settings.frontier_model_name
         assert not synthesis_model  # falsy → synthesis skipped
+
+
+# =========================================================================
+# Legacy entry points must use the tier provider (OpenRouter), not OpenAI
+# =========================================================================
+
+
+class TestLegacyClientUsesTierProvider:
+    @pytest.fixture(autouse=True)
+    def _tiers(self, monkeypatch):
+        from src.config import settings
+        from src.generation import llm
+
+        llm._llm_clients.clear()
+        monkeypatch.setattr(settings, "openai_api_key", "")
+        monkeypatch.setattr(settings, "openrouter_api_key", "or-key")
+        monkeypatch.setattr(settings, "frontier_model_name", "anthropic/claude-sonnet-4-5")
+        monkeypatch.setattr(settings, "frontier_model_base_url", "https://openrouter.ai/api/v1")
+        monkeypatch.setattr(settings, "mid_model_name", "deepseek/deepseek-chat-v3-0324")
+        monkeypatch.setattr(settings, "mid_model_base_url", "https://openrouter.ai/api/v1")
+        yield
+        llm._llm_clients.clear()
+
+    @patch("src.generation.provider_factory.ChatOpenAI")
+    def test_generate_client_uses_frontier_tier(self, mock_cls):
+        from src.generation.llm import get_llm_client
+
+        get_llm_client()
+        kwargs = mock_cls.call_args.kwargs
+        assert kwargs["model"] == "anthropic/claude-sonnet-4-5"
+        assert kwargs["openai_api_key"] == "or-key"
+        assert kwargs["openai_api_base"] == "https://openrouter.ai/api/v1"
+
+    @patch("src.generation.provider_factory.ChatOpenAI")
+    def test_model_override_keeps_tier_credentials(self, mock_cls):
+        from src.generation.llm import get_llm_client
+
+        get_llm_client(model="qwen/qwen3-8b", temperature=0.0)
+        kwargs = mock_cls.call_args.kwargs
+        assert kwargs["model"] == "qwen/qwen3-8b"
+        assert kwargs["openai_api_key"] == "or-key"
+
+    @patch("src.generation.provider_factory.ChatOpenAI")
+    def test_clients_are_cached_per_tier_model_and_temperature(self, mock_cls):
+        from src.generation.llm import get_llm_client
+
+        a = get_llm_client()
+        b = get_llm_client()
+        get_llm_client(tier="mid")
+        assert a is b
+        assert mock_cls.call_count == 2
+
+    @patch("src.generation.provider_factory.ChatOpenAI")
+    def test_extractor_uses_configured_tier(self, mock_cls, monkeypatch):
+        from src.graph import extractor
+
+        monkeypatch.setattr(extractor, "_llm_client", None)
+        extractor._get_llm()
+        kwargs = mock_cls.call_args.kwargs
+        assert kwargs["model"] == "deepseek/deepseek-chat-v3-0324"
+        assert kwargs["openai_api_key"] == "or-key"
+
+
+@patch("src.generation.provider_factory.ChatOpenAI")
+def test_chat_models_cap_completion_tokens(mock_cls, monkeypatch):
+    from src.config import settings
+
+    monkeypatch.setattr(settings, "llm_max_tokens", 4096)
+    build_chat_model(
+        provider="openai_compatible", model="m", base_url=None, api_key="k", temperature=0.0
+    )
+    assert mock_cls.call_args.kwargs["max_tokens"] == 4096

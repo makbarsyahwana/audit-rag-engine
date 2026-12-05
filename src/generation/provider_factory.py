@@ -19,6 +19,8 @@ from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
 from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 
+from src.config import settings
+
 logger = logging.getLogger(__name__)
 
 LLMProvider = Literal["openai_compatible", "anthropic", "google", "ollama"]
@@ -133,6 +135,11 @@ def _build_openai_compatible_chat(
         "temperature": temperature,
         "openai_api_key": api_key,
     }
+    # Cap the completion. Without it OpenRouter reserves credit for the
+    # model's full output window (64k-131k tokens) and rejects requests with
+    # 402 whenever the balance is below that, even for a two-line answer.
+    if settings.llm_max_tokens > 0:
+        kwargs["max_tokens"] = settings.llm_max_tokens
     if base_url:
         kwargs["openai_api_base"] = base_url
         if "openrouter.ai" in base_url:
@@ -156,6 +163,11 @@ def _build_openai_compatible_embeddings(
         "model": model,
         "dimensions": dimensions,
         "openai_api_key": api_key,
+        # Send raw strings. With the default (True) LangChain tokenizes with
+        # tiktoken and sends token-id arrays, which only OpenAI's own API
+        # accepts; OpenRouter answers "Tokenized input is not supported".
+        # Chunks are capped at 512 tokens, so no client-side splitting is needed.
+        "check_embedding_ctx_length": False,
     }
     if base_url:
         kwargs["openai_api_base"] = base_url

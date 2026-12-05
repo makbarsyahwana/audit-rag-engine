@@ -22,7 +22,7 @@ from src.ingestion.chunker import chunk_document
 from src.ingestion.converter import convert_document, create_converter, needs_ocr
 from src.ingestion.embedder import embed_texts
 from src.ingestion.scope import normalize_jurisdiction, resolve_engagement_id
-from src.ingestion.task_broker import QUEUE_EXTRACT, QUEUE_POSTPROCESS, task_broker
+from src.ingestion.task_broker import QUEUE_EXTRACT, QUEUE_POSTPROCESS, QUEUE_PROCESS, task_broker
 from src.models.chunk import ChunkMetadata, ChunkRecord
 from src.models.document import (
     DocumentACL,
@@ -350,6 +350,11 @@ async def run_ingestion_pipeline(
         }
 
 
+def _chunk_id(document_id: str, index: int) -> str:
+    """Stable chunk id, so a retried job overwrites (MERGE) the same nodes."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"chunk:{document_id}:{index}"))
+
+
 async def process_handler(payload: dict[str, Any]) -> None:
     """Stage 1: Convert document, chunk, embed, store chunks.
 
@@ -387,8 +392,11 @@ async def process_handler(payload: dict[str, Any]) -> None:
     file_data = object_store.download_file(s3_key)
     content_hash = hashlib.sha256(file_data).hexdigest()
 
-    # Check for duplicate
-    existing = await document_store.get_document_by_hash(content_hash, engagement_id)
+    # Check for duplicate (another completed document; never this job's own
+    # record from an earlier, failed attempt)
+    existing = await document_store.get_document_by_hash(
+        content_hash, engagement_id, exclude_id=document_id
+    )
     if existing:
         await document_store.update_job(
             job_id,
@@ -424,7 +432,10 @@ async def process_handler(payload: dict[str, Any]) -> None:
         processing_status=ProcessingStatus.PROCESSING,
         content_hash=content_hash,
     )
-    await document_store.insert_document(doc_record.model_dump(by_alias=True))
+    # Upsert + chunk cleanup keep a retried job idempotent: no duplicate-key
+    # error on the record, no second copy of chunks from a partial attempt.
+    await document_store.upsert_document(doc_record.model_dump(by_alias=True))
+    await document_store.delete_chunks(document_id)
 
     # Convert document via Docling
     suffix = Path(filename).suffix
@@ -462,7 +473,7 @@ async def process_handler(payload: dict[str, Any]) -> None:
     chunk_infos = []  # For next stage
 
     for idx, (chunk_dict, embedding) in enumerate(zip(chunk_dicts, embeddings)):
-        chunk_id = str(uuid.uuid4())
+        chunk_id = _chunk_id(document_id, idx)
         meta = chunk_dict.get("metadata", {})
 
         mongo_chunk = ChunkRecord(
@@ -718,3 +729,45 @@ async def postprocess_handler(payload: dict[str, Any]) -> None:
     )
 
     logger.info("Stage 3 done: job=%s — ingestion complete", job_id)
+
+
+# ------------------------------------------------------------------
+# Dead-letter hook
+# ------------------------------------------------------------------
+
+async def mark_job_dead_lettered(
+    queue_name: str, payload: Optional[dict[str, Any]], exc: BaseException
+) -> None:
+    """Record a message that exhausted its retries so pollers stop waiting.
+
+    A stage-1 failure means nothing was indexed: job and document FAILED.
+    A stage-2/3 failure happens after the chunks are stored and searchable,
+    so the document is COMPLETED and the job carries the enrichment error.
+    """
+    if not payload or "job_id" not in payload:
+        return
+    job_id = payload["job_id"]
+    document_id = payload.get("document_id")
+    error = f"{type(exc).__name__}: {exc}"[:500]
+    now = datetime.now(UTC)
+
+    if queue_name == QUEUE_PROCESS:
+        if document_id:
+            await document_store.update_document_status(
+                document_id, ProcessingStatus.FAILED, error=error
+            )
+        await document_store.update_job(
+            job_id, status=ProcessingStatus.FAILED, error=error, completed_at=now
+        )
+        return
+
+    stage = "extract" if queue_name == QUEUE_EXTRACT else "postprocess"
+    if document_id:
+        await document_store.update_document_status(document_id, ProcessingStatus.COMPLETED)
+    await document_store.update_job(
+        job_id,
+        status=ProcessingStatus.COMPLETED,
+        stage=f"{stage}_failed",
+        error=f"Indexed and searchable; {stage} stage failed: {error}",
+        completed_at=now,
+    )

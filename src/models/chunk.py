@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class ChunkMetadata(BaseModel):
@@ -32,6 +32,14 @@ class ChunkRecord(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     model_config = {"populate_by_name": True}
+
+    @model_validator(mode="after")
+    def _id_defaults_to_chunk_id(self) -> "ChunkRecord":
+        # model_dump(by_alias=True) otherwise emits "_id": None, MongoDB stores
+        # the first chunk under _id null and every later insert collides (E11000).
+        if self.id is None:
+            self.id = self.chunk_id
+        return self
 
 
 class ChunkWithEmbedding(BaseModel):

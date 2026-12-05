@@ -1,5 +1,7 @@
 """Application configuration loaded from environment variables."""
 
+from typing import Literal
+
 from pydantic_settings import BaseSettings
 
 
@@ -23,6 +25,12 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     llm_model: str = "gpt-4o-mini"
     llm_temperature: float = 0.0
+    # Completion cap for every chat model (0 = provider default, i.e. the
+    # model's full window, which OpenRouter pre-authorises against credit).
+    llm_max_tokens: int = 4096
+    # Tier for entity/relationship extraction (one call per chunk). "mid"
+    # returns parseable JSON reliably; small models may emit <think> blocks.
+    extraction_model_tier: Literal["small", "mid", "frontier"] = "mid"
 
     # Embeddings
     embedding_model: str = "text-embedding-3-small"

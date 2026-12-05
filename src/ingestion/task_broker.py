@@ -4,9 +4,10 @@ Provides publish/consume helpers with stage-based queues,
 dead-letter exchange, and retry logic using aio-pika.
 """
 
+import asyncio
 import json
 import logging
-from typing import Any, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from aio_pika import DeliveryMode, ExchangeType, Message, connect_robust
 from aio_pika.abc import AbstractChannel, AbstractRobustConnection
@@ -27,6 +28,13 @@ DLX_QUEUE = "ingestion.dead-letter"
 ALL_QUEUES = [QUEUE_PROCESS, QUEUE_EXTRACT, QUEUE_POSTPROCESS]
 
 MAX_RETRIES = 3
+# Wait before re-publishing a failed message: 1 s, 2 s, 4 s. Gives a briefly
+# unavailable dependency (Neo4j restart, embedding rate limit) time to recover.
+RETRY_BACKOFF_BASE_S = 1.0
+
+# Called once when a message is dead-lettered: (queue_name, payload or None
+# when the body was not JSON, the last exception).
+DeadLetterHook = Callable[[str, Optional[dict[str, Any]], BaseException], Awaitable[None]]
 
 
 class TaskBroker:
@@ -110,15 +118,14 @@ class TaskBroker:
         self,
         queue_name: str,
         handler: Callable[[dict[str, Any]], Any],
+        on_dead_letter: Optional[DeadLetterHook] = None,
     ) -> None:
         """Start consuming messages from a queue.
 
-        The handler receives the decoded payload dict. If it raises,
-        the message is retried or sent to dead-letter.
-
-        Args:
-            queue_name: Queue to consume from.
-            handler: Async callable that processes the message payload.
+        The handler receives the decoded payload dict. If it raises, the
+        message is re-published with a backoff up to MAX_RETRIES times, then
+        rejected into the dead-letter queue and *on_dead_letter* is called so
+        the job can be marked failed instead of looking "processing" forever.
         """
         queue = await self.channel.declare_queue(
             queue_name, durable=True, passive=True
@@ -126,31 +133,48 @@ class TaskBroker:
 
         async with queue.iterator() as qi:
             async for message in qi:
-                async with message.process(requeue=False):
-                    retry_count = (message.headers or {}).get("x-retry-count", 0)
-                    try:
-                        payload = json.loads(message.body.decode())
-                        await handler(payload)
-                    except Exception as exc:
-                        logger.error(
-                            "Handler failed for %s (retry %d/%d): %s",
-                            queue_name,
-                            retry_count,
-                            MAX_RETRIES,
-                            exc,
-                            exc_info=True,
-                        )
-                        if retry_count < MAX_RETRIES:
-                            await self.publish(
-                                queue_name,
-                                json.loads(message.body.decode()),
-                                retry_count=retry_count + 1,
-                            )
-                        else:
-                            logger.warning(
-                                "Message exhausted retries, sent to DLQ: %s",
-                                message.body[:200],
-                            )
+                await self._handle_message(queue_name, message, handler, on_dead_letter)
+
+    async def _handle_message(
+        self,
+        queue_name: str,
+        message: Any,
+        handler: Callable[[dict[str, Any]], Any],
+        on_dead_letter: Optional[DeadLetterHook],
+    ) -> None:
+        retry_count = int((message.headers or {}).get("x-retry-count", 0))
+        payload: Optional[dict[str, Any]] = None
+        try:
+            payload = json.loads(message.body.decode())
+            await handler(payload)
+        except Exception as exc:
+            logger.error(
+                "Handler failed for %s (retry %d/%d): %s",
+                queue_name,
+                retry_count,
+                MAX_RETRIES,
+                exc,
+                exc_info=True,
+            )
+            if payload is not None and retry_count < MAX_RETRIES:
+                await asyncio.sleep(RETRY_BACKOFF_BASE_S * 2**retry_count)
+                await self.publish(queue_name, payload, retry_count=retry_count + 1)
+                await message.ack()
+                return
+
+            # Retries exhausted, or the body is not JSON (retrying cannot help).
+            logger.warning(
+                "Message dead-lettered from %s: %s", queue_name, message.body[:200]
+            )
+            await message.reject(requeue=False)  # routed to DLX_QUEUE
+            if on_dead_letter is not None:
+                try:
+                    await on_dead_letter(queue_name, payload, exc)
+                except Exception:
+                    logger.exception("Dead-letter hook failed for %s", queue_name)
+            return
+
+        await message.ack()
 
     # ------------------------------------------------------------------
     # Monitoring

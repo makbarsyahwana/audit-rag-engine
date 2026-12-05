@@ -99,7 +99,7 @@ async def evaluate_faithfulness(
         ]
 
         try:
-            judge_response = await invoke_llm(messages, temperature=0.0)
+            judge_response = await invoke_llm(messages, temperature=0.0, tier="mid")
             parsed = _parse_judge_response(judge_response)
         except Exception as e:
             logger.warning("Faithfulness judge failed for %s: %s", question.id, e)

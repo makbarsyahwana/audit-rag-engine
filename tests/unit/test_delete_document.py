@@ -65,6 +65,7 @@ async def test_delete_refuses_other_engagements(stores):
 async def test_delete_unknown_document_is_404(stores):
     ds, _, _ = stores
     ds.get_document.return_value = None
+    ds.get_job_by_document = AsyncMock(return_value=None)
     with patch.object(ingest, "parse_identity", return_value=_identity(["eng-1"])):
         with pytest.raises(HTTPException) as exc:
             await ingest.delete_document("missing", _req())
@@ -79,3 +80,15 @@ def test_entity_cleanup_keeps_shared_entities():
     src = inspect.getsource(writes.delete_document_data)
     assert "WHERE NOT EXISTS" in src
     assert "o.document_id <> $doc_id" in src
+
+
+async def test_delete_falls_back_to_the_job_when_processing_never_wrote_a_record(stores):
+    ds, ns, obj = stores
+    ds.get_document = AsyncMock(return_value=None)
+    ds.get_job_by_document = AsyncMock(
+        return_value={"engagement_id": "eng-1", "s3_key": "eng-1/doc-1/a.pdf"}
+    )
+    with patch.object(ingest, "parse_identity", return_value=_identity(["eng-1"])):
+        result = await ingest.delete_document("doc-1", _req())
+    obj.delete_file.assert_called_once_with("eng-1/doc-1/a.pdf")
+    assert result["deleted"] is True

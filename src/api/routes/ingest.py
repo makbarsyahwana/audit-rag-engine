@@ -254,12 +254,18 @@ async def delete_document(document_id: str, req: Request):
     """
     identity = parse_identity(req)
     doc = await document_store.get_document(document_id)
-    if not doc:
-        raise HTTPException(status_code=404, detail=f"Document {document_id} not found")
-    verify_engagement_access(identity, doc["engagement_id"])
+    if doc:
+        engagement_id, source_path = doc["engagement_id"], doc.get("source_path")
+    else:
+        # Processing failed (or never started) before the record was written;
+        # the job still knows the engagement and the uploaded original.
+        job = await document_store.get_job_by_document(document_id)
+        if not job or not job.get("engagement_id"):
+            raise HTTPException(status_code=404, detail=f"Document {document_id} not found")
+        engagement_id, source_path = job["engagement_id"], job.get("s3_key")
+    verify_engagement_access(identity, engagement_id)
 
     await neo4j_store.delete_document_data(document_id)
-    source_path = doc.get("source_path")
     if source_path:
         try:
             object_store.delete_file(source_path)
@@ -267,5 +273,5 @@ async def delete_document(document_id: str, req: Request):
             logger.warning("Could not delete %s from object storage: %s", source_path, exc)
     await document_store.delete_document(document_id)
 
-    logger.info("Deleted document %s (engagement %s)", document_id, doc["engagement_id"])
+    logger.info("Deleted document %s (engagement %s)", document_id, engagement_id)
     return {"deleted": True, "document_id": document_id}
