@@ -66,42 +66,48 @@ def chunk_document(
 
     chunks = []
     for idx, chunk in enumerate(raw_chunks):
-        # Extract text content
         text = chunk.text if hasattr(chunk, "text") else str(chunk)
+        headings, page_number, bbox = _chunk_location(chunk)
+        # Docling keeps headings and provenance on chunk.meta. Reading
+        # chunk.headings / chunk.prov (which do not exist) lost the section and
+        # page of every chunk, so citations never showed either.
+        # contextualize() prefixes the heading path ("Pasal 46 — ..."), as
+        # Docling recommends for embedding: a passage keeps its article or
+        # clause label in retrieval, in citations and for the agent.
+        content = chunker.contextualize(chunk) if headings else text
 
-        # Extract heading path for context
-        headings = []
-        if hasattr(chunk, "headings"):
-            headings = chunk.headings if chunk.headings else []
-
-        # Extract provenance (page number, bbox)
-        page_number = None
-        bbox = None
-        if hasattr(chunk, "prov") and chunk.prov:
-            prov = chunk.prov[0] if isinstance(chunk.prov, list) else chunk.prov
-            page_number = getattr(prov, "page_no", None)
-            if hasattr(prov, "bbox"):
-                bbox_obj = prov.bbox
-                bbox = {
-                    "x0": getattr(bbox_obj, "l", 0),
-                    "y0": getattr(bbox_obj, "t", 0),
-                    "x1": getattr(bbox_obj, "r", 0),
-                    "y1": getattr(bbox_obj, "b", 0),
-                    "page": page_number,
-                }
-
-        chunk_dict = {
-            "chunk_index": idx,
-            "content": text,
-            "content_preview": text[:200] if text else "",
-            "metadata": {
-                "page_number": page_number,
-                "section": headings[-1] if headings else None,
-                "heading": headings[-1] if headings else None,
-                "heading_path": headings,
-                "bbox": bbox,
-            },
-        }
-        chunks.append(chunk_dict)
+        chunks.append(
+            {
+                "chunk_index": idx,
+                "content": content,
+                "content_preview": text[:200] if text else "",
+                "metadata": {
+                    "page_number": page_number,
+                    "section": headings[-1] if headings else None,
+                    "heading": headings[-1] if headings else None,
+                    "heading_path": headings,
+                    "bbox": bbox,
+                },
+            }
+        )
 
     return chunks
+
+
+def _chunk_location(chunk) -> tuple[list[str], Optional[int], Optional[dict]]:
+    """Heading path, first page number and first bounding box of a Docling chunk."""
+    meta = getattr(chunk, "meta", None)
+    headings = [h for h in (getattr(meta, "headings", None) or []) if h]
+    page_number = None
+    bbox = None
+    for item in getattr(meta, "doc_items", None) or []:
+        for prov in getattr(item, "prov", None) or []:
+            if page_number is None or prov.page_no < page_number:
+                page_number = prov.page_no
+                box = getattr(prov, "bbox", None)
+                bbox = (
+                    {"x0": box.l, "y0": box.t, "x1": box.r, "y1": box.b, "page": prov.page_no}
+                    if box is not None
+                    else None
+                )
+    return headings, page_number, bbox
