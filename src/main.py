@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from src.api.routes import (
+    agent,
     connectors,
     generate,
     health,
@@ -116,3 +117,4 @@ app.include_router(workflow.router, prefix="/workflow", tags=["workflow"])
 app.include_router(observability.router, prefix="/ops", tags=["observability"])
 app.include_router(connectors.router, prefix="/connectors", tags=["connectors"])
 app.include_router(sourcing.router, prefix="/sourcing", tags=["sourcing"])
+app.include_router(agent.router, prefix="/agent", tags=["agent"])

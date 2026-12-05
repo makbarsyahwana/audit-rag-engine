@@ -28,6 +28,19 @@ class Settings(BaseSettings):
     # Completion cap for every chat model (0 = provider default, i.e. the
     # model's full window, which OpenRouter pre-authorises against credit).
     llm_max_tokens: int = 4096
+    # Research agent (Claude Agent SDK, src/agent). auth mode "subscription"
+    # runs on the Claude Code sign-in of this machine: Anthropic's terms allow
+    # that only for a tool you use yourself. Switch to "api_key" (with
+    # ANTHROPIC_API_KEY) before anyone else uses the agent.
+    agent_enabled: bool = True
+    agent_auth_mode: Literal["subscription", "api_key"] = "subscription"
+    anthropic_api_key: str = ""
+    agent_model: str = "claude-opus-5-5"
+    agent_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    agent_max_turns: int = 16
+    agent_max_budget_usd: float = 0.0  # 0 = no per-question limit (api_key mode)
+    agent_max_concurrent: int = 2
+    agent_cli_path: str = ""  # empty = the Claude Code binary bundled with the SDK
     # Tier for entity/relationship extraction (one call per chunk). "mid"
     # returns parseable JSON reliably; small models may emit <think> blocks.
     extraction_model_tier: Literal["small", "mid", "frontier"] = "mid"

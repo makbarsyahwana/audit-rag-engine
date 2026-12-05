@@ -37,6 +37,7 @@ dependencies = [
     "python-dotenv>=1.0.0",
     # Legal corpus sourcing (src/sourcing)
     "apscheduler>=3.10,<4",
+    "claude-agent-sdk>=0.2.190",
     "beautifulsoup4>=4.12",
     "lxml>=5.0",
     "pyyaml>=6.0",
