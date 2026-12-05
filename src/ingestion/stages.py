@@ -8,6 +8,7 @@ Each handler consumes from one queue and publishes to the next:
 Also exports `run_ingestion_pipeline` for synchronous (non-queue) execution.
 """
 
+import asyncio
 import hashlib
 import logging
 import tempfile
@@ -223,8 +224,10 @@ async def run_ingestion_pipeline(
         with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tmp:
             tmp.write(file_data)
             tmp.flush()
-            docling_doc = convert_document(
-                tmp.name, converter=_get_converter(needs_ocr(file_data, filename))
+            docling_doc = await asyncio.to_thread(
+                convert_document,
+                tmp.name,
+                converter=_get_converter(needs_ocr(file_data, filename)),
             )
 
         try:
@@ -236,7 +239,7 @@ async def run_ingestion_pipeline(
                 document_id, ProcessingStatus.PROCESSING, docling_json=docling_json
             )
 
-        chunk_dicts = chunk_document(docling_doc)
+        chunk_dicts = await asyncio.to_thread(chunk_document, docling_doc)
         for c in chunk_dicts:
             c["content"], _ = sanitize_text(c["content"], source_id=document_id)
 
@@ -439,15 +442,21 @@ async def process_handler(payload: dict[str, Any]) -> None:
 
     # Convert document via Docling
     suffix = Path(filename).suffix
+    # Docling conversion and chunking are CPU-bound and can take minutes on a
+    # long statute. Run them off the event loop: blocking it stopped RabbitMQ
+    # heartbeats, the broker dropped the connection mid-job and the process
+    # consumer died, stranding every queued document.
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tmp:
         tmp.write(file_data)
         tmp.flush()
-        docling_doc = convert_document(
-            tmp.name, converter=_get_converter(needs_ocr(file_data, filename))
+        docling_doc = await asyncio.to_thread(
+            convert_document,
+            tmp.name,
+            converter=_get_converter(needs_ocr(file_data, filename)),
         )
 
     # Chunk
-    chunk_dicts = chunk_document(docling_doc)
+    chunk_dicts = await asyncio.to_thread(chunk_document, docling_doc)
 
     # Sanitize chunk content (ASI06 — prevent RAG poisoning)
     for c in chunk_dicts:

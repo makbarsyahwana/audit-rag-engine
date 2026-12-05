@@ -31,6 +31,8 @@ MAX_RETRIES = 3
 # Wait before re-publishing a failed message: 1 s, 2 s, 4 s. Gives a briefly
 # unavailable dependency (Neo4j restart, embedding rate limit) time to recover.
 RETRY_BACKOFF_BASE_S = 1.0
+# Pause before resubscribing a consumer whose channel was lost.
+CONSUMER_RESTART_DELAY_S = 5.0
 
 # Called once when a message is dead-lettered: (queue_name, payload or None
 # when the body was not JSON, the last exception).
@@ -127,13 +129,27 @@ class TaskBroker:
         rejected into the dead-letter queue and *on_dead_letter* is called so
         the job can be marked failed instead of looking "processing" forever.
         """
-        queue = await self.channel.declare_queue(
-            queue_name, durable=True, passive=True
-        )
-
-        async with queue.iterator() as qi:
-            async for message in qi:
-                await self._handle_message(queue_name, message, handler, on_dead_letter)
+        # Resubscribe if the channel drops (broker restart, missed heartbeats).
+        # Before, one ChannelInvalidStateError ended this task for good and the
+        # queue silently had no consumer until the worker was restarted.
+        while True:
+            try:
+                queue = await self.channel.declare_queue(
+                    queue_name, durable=True, passive=True
+                )
+                async with queue.iterator() as qi:
+                    async for message in qi:
+                        await self._handle_message(
+                            queue_name, message, handler, on_dead_letter
+                        )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.error(
+                    "Consumer for %s stopped (%s: %s); resubscribing in %.0f s",
+                    queue_name, type(exc).__name__, exc, CONSUMER_RESTART_DELAY_S,
+                )
+                await asyncio.sleep(CONSUMER_RESTART_DELAY_S)
 
     async def _handle_message(
         self,

@@ -126,3 +126,33 @@ async def test_hook_failure_does_not_stop_the_consumer(broker):
     hook = AsyncMock(side_effect=RuntimeError("mongo down"))
     await broker._handle_message(QUEUE_PROCESS, msg, AsyncMock(side_effect=ValueError()), hook)
     msg.reject.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_consumer_resubscribes_after_the_channel_drops(monkeypatch):
+    """Live bug: a dropped channel ended the consumer task for good."""
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    monkeypatch.setattr("src.ingestion.task_broker.CONSUMER_RESTART_DELAY_S", 0)
+    message = _FakeMessage(b'{"job_id": "j1"}')
+
+    class _Queue:
+        @asynccontextmanager
+        async def iterator(self):
+            async def gen():
+                yield message
+                raise asyncio.CancelledError  # stop the test after one message
+
+            yield gen()
+
+    broker = TaskBroker()
+    broker._channel = MagicMock()
+    broker._channel.declare_queue = AsyncMock(
+        side_effect=[RuntimeError("ChannelInvalidStateError"), _Queue()]
+    )
+    handler = AsyncMock()
+    with pytest.raises(asyncio.CancelledError):
+        await broker.consume(QUEUE_PROCESS, handler)
+    handler.assert_awaited_once_with({"job_id": "j1"})
+    assert broker._channel.declare_queue.await_count == 2
