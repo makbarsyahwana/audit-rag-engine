@@ -80,11 +80,15 @@ def agent_status() -> dict[str, Any]:
         reason = "The research agent is switched off (AGENT_ENABLED=false)."
     elif settings.agent_auth_mode == "api_key" and not settings.anthropic_api_key:
         reason = "AGENT_AUTH_MODE is api_key but ANTHROPIC_API_KEY is not set."
+    from src.generation.llm import llm_uses_claude_signin
+
     return {
         "enabled": reason is None,
         "reason": reason,
         "authMode": settings.agent_auth_mode,
         "model": settings.agent_model,
+        # The main chat's model tiers run on the Claude Code sign-in too.
+        "chatOnClaudeSignin": llm_uses_claude_signin(),
     }
 
 

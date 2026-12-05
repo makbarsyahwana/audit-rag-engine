@@ -10,6 +10,7 @@ from src.api.routes import (
     generate,
     health,
     ingest,
+    llm,
     observability,
     retrieve,
     rlm,
@@ -118,3 +119,4 @@ app.include_router(observability.router, prefix="/ops", tags=["observability"])
 app.include_router(connectors.router, prefix="/connectors", tags=["connectors"])
 app.include_router(sourcing.router, prefix="/sourcing", tags=["sourcing"])
 app.include_router(agent.router, prefix="/agent", tags=["agent"])
+app.include_router(llm.router, prefix="/llm", tags=["llm"])

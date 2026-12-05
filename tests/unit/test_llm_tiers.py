@@ -456,6 +456,9 @@ class TestLegacyClientUsesTierProvider:
         from src.generation import llm
 
         llm._llm_clients.clear()
+        # Independent of the local .env (which may route tiers to claude_code).
+        for tier in ("small", "mid", "frontier"):
+            monkeypatch.setattr(settings, f"{tier}_model_provider", "openai_compatible")
         monkeypatch.setattr(settings, "openai_api_key", "")
         monkeypatch.setattr(settings, "openrouter_api_key", "or-key")
         monkeypatch.setattr(settings, "frontier_model_name", "anthropic/claude-sonnet-4-5")

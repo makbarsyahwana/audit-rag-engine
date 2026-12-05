@@ -23,7 +23,7 @@ from src.config import settings
 
 logger = logging.getLogger(__name__)
 
-LLMProvider = Literal["openai_compatible", "anthropic", "google", "ollama"]
+LLMProvider = Literal["openai_compatible", "claude_code", "anthropic", "google", "ollama"]
 
 _OPENROUTER_HEADERS = {
     "HTTP-Referer": "https://audit-assistant.app",
@@ -57,6 +57,16 @@ def build_chat_model(
     if provider == "openai_compatible":
         return _build_openai_compatible_chat(model, base_url, api_key, temperature)
 
+    if provider == "claude_code":
+        # Local Claude Code sign-in; owner-only (see claude_code_chat.py).
+        from src.generation.claude_code_chat import ClaudeCodeChatModel
+
+        return ClaudeCodeChatModel(
+            model=model,
+            effort=settings.claude_code_effort or None,
+            cli_path=settings.agent_cli_path or None,
+        )
+
     if provider == "anthropic":
         raise NotImplementedError(
             "Provider 'anthropic' is not yet active. "
@@ -77,7 +87,7 @@ def build_chat_model(
 
     raise ValueError(
         f"Unknown LLM provider '{provider}'. "
-        f"Valid values: openai_compatible, anthropic, google, ollama."
+        f"Valid values: openai_compatible, claude_code, anthropic, google, ollama."
     )
 
 

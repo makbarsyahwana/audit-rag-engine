@@ -49,7 +49,9 @@ def get_llm_client(
         _llm_clients[key] = client
         logger.info(
             "LLM client created (tier=%s, model=%s, temperature=%.2f)",
-            tier, _model, _temperature,
+            tier,
+            _model,
+            _temperature,
         )
     return client
 
@@ -183,3 +185,14 @@ async def invoke_llm_with_usage(
     prompt_tokens = int(usage.get("input_tokens", 0) or 0)
     completion_tokens = int(usage.get("output_tokens", 0) or 0)
     return response.content, prompt_tokens, completion_tokens
+
+
+def llm_uses_claude_signin() -> bool:
+    """True when any model tier runs on the local Claude Code sign-in.
+
+    The API then limits chat to AGENT_OWNER_EMAILS: Anthropic's terms allow
+    a personal sign-in only for its owner.
+    """
+    return any(
+        resolve_tier_config(t)["provider"] == "claude_code" for t in ("small", "mid", "frontier")
+    )

@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     agent_max_budget_usd: float = 0.0  # 0 = no per-question limit (api_key mode)
     agent_max_concurrent: int = 2
     agent_cli_path: str = ""  # empty = the Claude Code binary bundled with the SDK
+    # Effort for tiers whose *_MODEL_PROVIDER is "claude_code" (empty = model default)
+    claude_code_effort: str = ""
     # Tier for entity/relationship extraction (one call per chunk). "mid"
     # returns parseable JSON reliably; small models may emit <think> blocks.
     extraction_model_tier: Literal["small", "mid", "frontier"] = "mid"
@@ -118,7 +120,7 @@ class Settings(BaseSettings):
 
     # Model tiers — multi-model routing
     # 🟢 Small tier (classification, sub_RLM leaf calls)
-    small_model_provider: str = "openai_compatible"  # openai_compatible | anthropic | google | ollama  # noqa: E501
+    small_model_provider: str = "openai_compatible"  # openai_compatible | claude_code | anthropic | google | ollama  # noqa: E501
     small_model_name: str = ""  # e.g. "qwen/qwen3-8b"; empty = use llm_model
     small_model_base_url: str = ""  # e.g. "https://openrouter.ai/api/v1"; empty = use OpenAI
     small_model_api_key: str = ""  # empty = openrouter_api_key → openai_api_key
