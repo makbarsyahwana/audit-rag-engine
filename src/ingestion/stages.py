@@ -533,16 +533,26 @@ async def process_handler(payload: dict[str, Any]) -> None:
         provenance=provenance,
     )
 
+    extract = settings.entity_extraction_enabled and not skip_extraction
+
+    # The chunks are now searchable (vector + fulltext), so the document is
+    # ready to ask about. Entity extraction only enriches the knowledge graph
+    # and takes one LLM call per chunk (minutes for a long document); users
+    # used to wait for it before they could ask anything.
+    await document_store.update_document_status(document_id, ProcessingStatus.COMPLETED)
     await document_store.update_job(
-        job_id, chunks_created=len(neo4j_chunks), stage="process_done"
+        job_id,
+        status=ProcessingStatus.COMPLETED,
+        chunks_created=len(neo4j_chunks),
+        stage="graph_pending" if extract else "complete",
+        completed_at=datetime.now(UTC),
     )
 
     logger.info(
-        "Stage 1 done: job=%s, chunks=%d", job_id, len(neo4j_chunks)
+        "Stage 1 done: job=%s, chunks=%d — searchable", job_id, len(neo4j_chunks)
     )
 
-    # Publish to Stage 2 (entity extraction) if enabled for this document
-    if settings.entity_extraction_enabled and not skip_extraction:
+    if extract:
         await task_broker.publish(QUEUE_EXTRACT, {
             "job_id": job_id,
             "document_id": document_id,
@@ -551,16 +561,6 @@ async def process_handler(payload: dict[str, Any]) -> None:
             "jurisdiction": jurisdiction,
             "chunks": chunk_infos,
         })
-    else:
-        # Skip extraction, mark complete
-        await document_store.update_document_status(
-            document_id, ProcessingStatus.COMPLETED
-        )
-        await document_store.update_job(
-            job_id,
-            status=ProcessingStatus.COMPLETED,
-            completed_at=datetime.now(UTC),
-        )
 
 
 # ------------------------------------------------------------------
@@ -589,41 +589,43 @@ async def extract_handler(payload: dict[str, Any]) -> None:
 
     all_entities = []
     all_relationships = []
+    # Several chunks at a time: one call per chunk, one after another, took
+    # about 10 s per chunk (16 chunks = 2.5 minutes).
+    limit = asyncio.Semaphore(max(1, settings.extraction_concurrency))
 
-    for chunk_info in chunks:
+    async def extract_one(chunk_info: dict[str, Any]):
         chunk_id = chunk_info["chunk_id"]
-        chunk_text = chunk_info["content"]
+        async with limit:
+            # Security: circuit breaker for LLM calls (ASI08)
+            if not llm_circuit_breaker.is_allowed():
+                logger.warning(
+                    "Circuit breaker OPEN — skipping entity extraction: job=%s, chunk=%s",
+                    job_id, chunk_id,
+                )
+                return None
+            try:
+                result = await extract_entities_and_relationships(
+                    chunk_text=chunk_info["content"],
+                    chunk_id=chunk_id,
+                    document_id=document_id,
+                    engagement_id=engagement_id,
+                    confidentiality_level=confidentiality_level,
+                )
+                llm_circuit_breaker.record_success()
+                return result
+            except Exception as exc:
+                llm_circuit_breaker.record_failure()
+                logger.warning(
+                    "LLM extraction failed (circuit breaker recorded): job=%s, chunk=%s, error=%s",
+                    job_id, chunk_id, exc,
+                )
+                return None
 
-        # Security: circuit breaker for LLM calls (ASI08)
-        if not llm_circuit_breaker.is_allowed():
-            logger.warning(
-                "Circuit breaker OPEN — skipping entity extraction: job=%s, chunk=%s",
-                job_id, chunk_id,
-            )
+    for result in await asyncio.gather(*(extract_one(c) for c in chunks)):
+        if result is None:
             continue
-
-        try:
-            result = await extract_entities_and_relationships(
-                chunk_text=chunk_text,
-                chunk_id=chunk_id,
-                document_id=document_id,
-                engagement_id=engagement_id,
-                confidentiality_level=confidentiality_level,
-            )
-            llm_circuit_breaker.record_success()
-        except Exception as exc:
-            llm_circuit_breaker.record_failure()
-            logger.warning(
-                "LLM extraction failed (circuit breaker recorded): job=%s, chunk=%s, error=%s",
-                job_id, chunk_id, exc,
-            )
-            continue
-
-        for entity in result.entities:
-            all_entities.append(entity.model_dump())
-
-        for rel in result.relationships:
-            all_relationships.append(rel.model_dump())
+        all_entities.extend(entity.model_dump() for entity in result.entities)
+        all_relationships.extend(rel.model_dump() for rel in result.relationships)
 
     # Store entities and relationships in Neo4j
     if all_entities:

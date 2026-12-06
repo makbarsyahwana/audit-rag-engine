@@ -54,6 +54,22 @@ Return a JSON object with this exact structure:
 _llm_client: Optional[ChatOpenAI] = None
 
 
+def parse_json_object(text: str) -> dict:
+    """The first JSON object in an LLM reply.
+
+    Tolerates a markdown fence or prose around it, and text after it: a
+    reply with a note after the JSON ("Extra data") used to lose every
+    entity of that chunk.
+    """
+    start = text.find("{")
+    if start < 0:
+        raise json.JSONDecodeError("No JSON object in reply", text, 0)
+    parsed, _ = json.JSONDecoder().raw_decode(text, start)
+    if not isinstance(parsed, dict):
+        raise json.JSONDecodeError("Reply is not a JSON object", text, start)
+    return parsed
+
+
 def _get_llm() -> ChatOpenAI:
     """Chat client for extraction, on the configured tier's provider.
 
@@ -112,16 +128,7 @@ async def extract_entities_and_relationships(
             {"role": "user", "content": EXTRACTION_USER_PROMPT.format(chunk_text=chunk_text)},
         ])
 
-        # Parse the JSON from LLM response
-        content = response.content.strip()
-        # Handle markdown code blocks
-        if content.startswith("```"):
-            content = content.split("\n", 1)[1] if "\n" in content else content[3:]
-            if content.endswith("```"):
-                content = content[:-3]
-            content = content.strip()
-
-        parsed = json.loads(content)
+        parsed = parse_json_object(response.content)
 
     except (json.JSONDecodeError, Exception) as exc:
         logger.warning("ER extraction failed for chunk %s: %s", chunk_id, exc)

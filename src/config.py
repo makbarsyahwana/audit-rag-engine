@@ -46,6 +46,8 @@ class Settings(BaseSettings):
     # Tier for entity/relationship extraction (one call per chunk). "mid"
     # returns parseable JSON reliably; small models may emit <think> blocks.
     extraction_model_tier: Literal["small", "mid", "frontier"] = "mid"
+    # Chunks sent for entity extraction at the same time (per document).
+    extraction_concurrency: int = 4
 
     # Embeddings
     embedding_model: str = "text-embedding-3-small"

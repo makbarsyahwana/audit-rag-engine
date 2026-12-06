@@ -224,3 +224,43 @@ async def test_chunk_ids_are_stable_across_attempts(mocks):
     await stages.process_handler(_payload())
     second = mocks["neo4j_store"].upsert_chunks_batch.await_args.args[0][0]["chunk_id"]
     assert first == second
+
+
+async def test_document_is_ready_before_entity_extraction(mocks, monkeypatch):
+    """Searchable after stage 1; extraction must not hold up "Ready"."""
+    monkeypatch.setattr(settings, "entity_extraction_enabled", True)
+    await stages.process_handler(_payload())
+
+    ds = mocks["document_store"]
+    ds.update_document_status.assert_awaited_with("doc-new", stages.ProcessingStatus.COMPLETED)
+    final = ds.update_job.await_args_list[-1].kwargs
+    assert final["status"] == stages.ProcessingStatus.COMPLETED
+    assert final["stage"] == "graph_pending"
+    assert mocks["task_broker"].publish.await_args.args[0] == QUEUE_EXTRACT
+
+
+async def test_extraction_runs_chunks_concurrently(mocks, monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(settings, "extraction_concurrency", 3)
+    running = 0
+    peak = 0
+
+    async def fake_extract(**kwargs):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.01)
+        running -= 1
+        return MagicMock(entities=[], relationships=[])
+
+    monkeypatch.setattr(stages, "extract_entities_and_relationships", fake_extract)
+    payload = {
+        "job_id": "job-1",
+        "document_id": "doc-new",
+        "engagement_id": "eng-client",
+        "chunks": [{"chunk_id": f"c{i}", "content": "text"} for i in range(7)],
+    }
+    await stages.extract_handler(payload)
+    assert peak == 3
+    assert mocks["task_broker"].publish.await_args.args[0] == QUEUE_POSTPROCESS
